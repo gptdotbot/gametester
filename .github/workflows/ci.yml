@@ -3,18 +3,65 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
+  schedule:
+    # Weekly cross-platform verification (Sundays at 03:00 UTC)
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    name: lint, typecheck, unit/contract/security/e2e (${{ matrix.os }})
+  test-linux:
+    name: lint, typecheck, tests (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Cache Playwright Chromium
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-linux-${{ hashFiles('package-lock.json') }}
+      - name: Install Chromium and OS deps (cache miss)
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+      - name: Install Chromium OS deps (cache hit)
+        if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+        env:
+          # Opt-in only in CI: GitHub-hosted Linux runners restrict unprivileged
+          # user namespaces, so Chromium sandbox is disabled there explicitly.
+          GAMEPLAY_QA_CHROMIUM_NO_SANDBOX: "1"
+      - run: npm run license-check
+
+  test-cross-platform:
+    name: lint, typecheck, tests (${{ matrix.os }})
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      startsWith(github.ref, 'refs/tags/v')
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
@@ -24,26 +71,37 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - name: Install Chromium (Linux)
-        if: runner.os == 'Linux'
-        run: npx playwright install --with-deps chromium
-      - name: Install Chromium (Windows/macOS)
-        if: runner.os != 'Linux'
+      - name: Cache Playwright Chromium (Windows)
+        id: pw-cache-win
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/ms-playwright
+          key: pw-win-${{ hashFiles('package-lock.json') }}
+      - name: Cache Playwright Chromium (macOS)
+        id: pw-cache-mac
+        if: runner.os == 'macOS'
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: pw-mac-${{ hashFiles('package-lock.json') }}
+      - name: Install Chromium
+        if: >-
+          (runner.os == 'Windows' && steps.pw-cache-win.outputs.cache-hit != 'true') ||
+          (runner.os == 'macOS' && steps.pw-cache-mac.outputs.cache-hit != 'true')
         run: npx playwright install chromium
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
         env:
-          # Opt-in only in CI: GitHub-hosted Linux runners restrict unprivileged
-          # user namespaces, so Chromium sandbox is disabled there explicitly.
-          GAMEPLAY_QA_CHROMIUM_NO_SANDBOX: ${{ runner.os == 'Linux' && '1' || '0' }}
+          GAMEPLAY_QA_CHROMIUM_NO_SANDBOX: "0"
       - run: npm run license-check
 
   soak:
     name: 2-minute soak (deterministic fixtures)
     runs-on: ubuntu-latest
-    needs: test
+    needs: test-linux
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -52,7 +110,18 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - name: Cache Playwright Chromium
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-linux-${{ hashFiles('package-lock.json') }}
+      - name: Install Chromium and OS deps (cache miss)
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+      - name: Install Chromium OS deps (cache hit)
+        if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
       - run: npm run build
       - run: npm run soak -- --duration-ms 120000 --scenario dom-menu-smoke --max-rss-mb 512
         env:
