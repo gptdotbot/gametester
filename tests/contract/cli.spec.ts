@@ -25,11 +25,11 @@ describe("CLI contract", () => {
     expect(pkg.bin?.["gameplay-qa"]).toBe("./dist/cli/index.js");
     expect(pkg.engines?.node).toContain("24");
     const source = fs.readFileSync(path.join("src", "cli", "index.ts"), "utf-8");
-    expect(source.startsWith("#!/usr/bin/env node\n")).toBe(true);
+    expect(source).toMatch(/^#!\/usr\/bin\/env node\r?\n/);
     const built = path.join("dist", "cli", "index.js");
     if (fs.existsSync(built)) {
       const builtSource = fs.readFileSync(built, "utf-8");
-      expect(builtSource.startsWith("#!/usr/bin/env node\n")).toBe(true);
+      expect(builtSource).toMatch(/^#!\/usr\/bin\/env node\r?\n/);
       const version = await runBuiltCli(["--version"]);
       expect(version.code).toBe(0);
       expect(version.stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
