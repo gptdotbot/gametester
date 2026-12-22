@@ -73,16 +73,16 @@ function findingBlock(f: Finding): string {
     `### [${f.severity}] [${f.class}] ${f.title}`,
     "",
     `- **ID:** \`${f.findingId}\``,
-    `- **Sınıf:** ${f.class} | **Önem:** ${f.severity} | **Güven:** ${f.confidence} | **Kategori:** ${f.category}`,
-    `- **Açıklama:** ${f.description}`,
-    `- **Kanıt:** ${f.evidenceIds.length > 0 ? f.evidenceIds.map((e) => `\`${e}\``).join(", ") : "(kanıt yok — hypothesis)"}`,
+    `- **Class:** ${f.class} | **Severity:** ${f.severity} | **Confidence:** ${f.confidence} | **Category:** ${f.category}`,
+    `- **Description:** ${f.description}`,
+    `- **Evidence:** ${f.evidenceIds.length > 0 ? f.evidenceIds.map((e) => `\`${e}\``).join(", ") : "(no evidence — hypothesis)"}`,
   ];
-  if (f.reproduction) lines.push(`- **Tekrar üretim:** ${f.reproduction}`);
-  if (f.validationNote) lines.push(`- **Doğrulama notu:** ${f.validationNote}`);
+  if (f.reproduction) lines.push(`- **Reproduction:** ${f.reproduction}`);
+  if (f.validationNote) lines.push(`- **Validation note:** ${f.validationNote}`);
   return lines.join("\n");
 }
 
-/** Standard six-section Turkish report. */
+/** Standard six-section report. */
 export function renderReport(input: ReportInput): string {
   const { run, scenario, profile, preset, findings, metrics } = input;
   const sorted = [...findings].sort(
@@ -96,46 +96,46 @@ export function renderReport(input: ReportInput): string {
   );
 
   const lines: string[] = [];
-  lines.push(`# AI Game Playtest Raporu — ${run.runId}`);
+  lines.push(`# AI Game Playtest Report — ${run.runId}`);
   lines.push("");
-  lines.push(`Üretim zamanı: ${input.generatedAt} | Araç: gameplay-qa v${input.toolVersion}`);
+  lines.push(`Generated at: ${input.generatedAt} | Tool: gameplay-qa v${input.toolVersion}`);
   lines.push("");
 
-  lines.push("## 1. Durum / Build / Profil");
+  lines.push("## 1. Status / Build / Profile");
   lines.push("");
-  lines.push(`- **Proje / Senaryo / Hedef:** ${run.projectId} / ${scenario.id} / ${run.targetId}`);
-  lines.push(`- **Mod:** ${run.mode} | **Durum:** ${run.state} | **Verdict:** ${run.verdict ?? "null"} | **StopReason:** ${run.stopReason ?? "null"}`);
+  lines.push(`- **Project / Scenario / Target:** ${run.projectId} / ${scenario.id} / ${run.targetId}`);
+  lines.push(`- **Mode:** ${run.mode} | **State:** ${run.state} | **Verdict:** ${run.verdict ?? "null"} | **StopReason:** ${run.stopReason ?? "null"}`);
   lines.push(`- **Run ID:** \`${run.runId}\` | **Batch:** \`${run.batchId}\``);
-  lines.push(`- **Profil:** ${profile.id} — ${profile.viewport.width}×${profile.viewport.height} CSS px, DPR ${profile.deviceScaleFactor}, isMobile=${profile.isMobile}, hasTouch=${profile.hasTouch}`);
+  lines.push(`- **Profile:** ${profile.id} — ${profile.viewport.width}×${profile.viewport.height} CSS px, DPR ${profile.deviceScaleFactor}, isMobile=${profile.isMobile}, hasTouch=${profile.hasTouch}`);
   if (profile.isMobile || profile.hasTouch) {
-    lines.push("- **Emülasyon notu:** Sonuçlar **Chromium mobil emülasyonu**dur; fiziksel Android/iOS cihaz, Safari veya gerçek cihaz GPU/ses kanıtı değildir.");
+    lines.push("- **Emulation note:** Results are from **Chromium mobile emulation**; this is not evidence from a physical Android/iOS device, Safari, or real-device GPU/audio.");
   }
-  lines.push(`- **Hedef:** ${input.targetType} — ${input.targetUrlRedacted}`);
-  lines.push(`- **Build:** ${input.buildDigest ? `SHA-256 \`${input.buildDigest}\`` : "kayıtlı build manifesti yok (uzak URL)"}`);
+  lines.push(`- **Target:** ${input.targetType} — ${input.targetUrlRedacted}`);
+  lines.push(`- **Build:** ${input.buildDigest ? `SHA-256 \`${input.buildDigest}\`` : "no recorded build manifest (remote URL)"}`);
   lines.push(`- **Preset:** ${preset.id} (maxWallMs=${preset.maxWallMs}, maxActions=${preset.maxActions}, maxModelCalls=${preset.maxModelCalls}, maxArtifactBytes=${preset.maxArtifactBytes}, maxIdleMs=${preset.maxIdleMs})`);
-  lines.push(`- **Süre:** ${formatDuration(metrics.elapsedWallMs)} | **Aksiyon:** ${metrics.actionsCount} | **Model çağrısı:** ${metrics.modelCallsCount}`);
-  lines.push(`- **Başlangıç / Bitiş:** ${run.startedAt ?? "-"} / ${run.finishedAt ?? "-"}`);
-  if (run.errorMessage) lines.push(`- **Hata:** ${run.errorMessage}`);
+  lines.push(`- **Duration:** ${formatDuration(metrics.elapsedWallMs)} | **Actions:** ${metrics.actionsCount} | **Model calls:** ${metrics.modelCallsCount}`);
+  lines.push(`- **Started / Finished:** ${run.startedAt ?? "-"} / ${run.finishedAt ?? "-"}`);
+  if (run.errorMessage) lines.push(`- **Error:** ${run.errorMessage}`);
   lines.push("");
 
-  lines.push("## 2. Kapsam");
+  lines.push("## 2. Scope");
   lines.push("");
-  lines.push(`- **Hedef (goal):** ${scenario.goal ?? "(tanımlı değil)"}`);
+  lines.push(`- **Goal:** ${scenario.goal ?? "(not defined)"}`);
   lines.push(`- **Policy:** ${run.mode}${metrics.modelProvider ? ` (provider: ${metrics.modelProvider})` : ""}`);
-  lines.push(`- **Reload izni:** ${scenario.allowReload ? "var" : "yok"}`);
-  lines.push(`- **Gözlem:** ${metrics.observations} observation | **Postcondition kontrolü:** ${metrics.postconditionChecks} (başarısız: ${metrics.postconditionFailures})`);
-  lines.push(`- **Kanıt:** ${metrics.screenshotsSaved} kayıtlı ekran görüntüsü (düşürülen: ${metrics.screenshotsDropped}), toplam artifact ${formatBytes(metrics.artifactBytes)}`);
-  lines.push("- **Yüzey:** Yalnız deklaratif eylemler (tap, drag, press, wait, izinliyse reload); keyfi shell/CDP/evaluate/URL navigasyonu yoktur.");
+  lines.push(`- **Reload allowed:** ${scenario.allowReload ? "yes" : "no"}`);
+  lines.push(`- **Observations:** ${metrics.observations} observation(s) | **Postcondition checks:** ${metrics.postconditionChecks} (failed: ${metrics.postconditionFailures})`);
+  lines.push(`- **Evidence:** ${metrics.screenshotsSaved} saved screenshots (dropped: ${metrics.screenshotsDropped}), total artifacts ${formatBytes(metrics.artifactBytes)}`);
+  lines.push("- **Surface:** Declarative actions only (tap, drag, press, wait, reload if allowed); no arbitrary shell/CDP/evaluate/URL navigation.");
   lines.push("");
 
-  lines.push("## 3. P0–P3 Bulgular");
+  lines.push("## 3. P0–P3 Findings");
   lines.push("");
   lines.push(
-    `Özet: ${severityOrder.map((s) => `${s}=${metrics.findingsBySeverity[s]}`).join(" | ")}`,
+    `Summary: ${severityOrder.map((s) => `${s}=${metrics.findingsBySeverity[s]}`).join(" | ")}`,
   );
   lines.push("");
   if (sorted.length === 0) {
-    lines.push("Bu run'da doğrulanmış veya gözlemlenmiş bulgu yok.");
+    lines.push("No confirmed or observed findings in this run.");
     lines.push("");
   } else {
     for (const f of sorted) {
@@ -144,49 +144,49 @@ export function renderReport(input: ReportInput): string {
     }
   }
 
-  lines.push("## 4. Teknik Ölçüm vs UX Ayrımı");
+  lines.push("## 4. Technical Metrics vs UX Separation");
   lines.push("");
-  lines.push("### Teknik ölçümler");
+  lines.push("### Technical metrics");
   lines.push("");
-  lines.push(`- Console olayı: ${metrics.consoleEvents} (error: ${metrics.consoleErrors})`);
+  lines.push(`- Console events: ${metrics.consoleEvents} (error: ${metrics.consoleErrors})`);
   lines.push(`- Page error: ${metrics.pageErrors}`);
-  lines.push(`- Network non-2xx: ${metrics.networkNon2xx} | başarısız istek: ${metrics.networkFailed} | politika ile engellenen: ${metrics.networkBlockedByPolicy}`);
-  lines.push("- Politika ile engellenen üçüncü taraf istekler oyun hatası sayılmaz.");
+  lines.push(`- Network non-2xx: ${metrics.networkNon2xx} | failed requests: ${metrics.networkFailed} | blocked by policy: ${metrics.networkBlockedByPolicy}`);
+  lines.push("- Third-party requests blocked by policy are not counted as game bugs.");
   if (metrics.perf) {
     lines.push(
-      `- Perf (${metrics.perf.samples} örnek): rAF p50=${metrics.perf.rafP50Ms ?? "-"} ms, p95=${metrics.perf.rafP95Ms ?? "-"} ms, p99=${metrics.perf.rafP99Ms ?? "-"} ms; longTask=${metrics.perf.longTasks}; webglContextLost=${metrics.perf.webglContextLost}; max JS heap=${metrics.perf.jsHeapBytesMax ?? "-"} B`,
+      `- Perf (${metrics.perf.samples} samples): rAF p50=${metrics.perf.rafP50Ms ?? "-"} ms, p95=${metrics.perf.rafP95Ms ?? "-"} ms, p99=${metrics.perf.rafP99Ms ?? "-"} ms; longTask=${metrics.perf.longTasks}; webglContextLost=${metrics.perf.webglContextLost}; max JS heap=${metrics.perf.jsHeapBytesMax ?? "-"} B`,
     );
   } else {
-    lines.push("- Perf örneklemesi bu run'da kapalıydı.");
+    lines.push("- Perf sampling was disabled for this run.");
   }
   if (metrics.modelTokens) {
-    lines.push(`- Model kullanımı: prompt=${metrics.modelTokens.prompt} token, completion=${metrics.modelTokens.completion} token, costUsd=${metrics.modelTokens.costUsd === null ? "bilinmiyor (null)" : metrics.modelTokens.costUsd}`);
+    lines.push(`- Model usage: prompt=${metrics.modelTokens.prompt} tokens, completion=${metrics.modelTokens.completion} tokens, costUsd=${metrics.modelTokens.costUsd === null ? "unknown (null)" : metrics.modelTokens.costUsd}`);
   }
   lines.push("");
-  lines.push("### Teknik bulgular");
+  lines.push("### Technical findings");
   lines.push("");
-  if (technical.length === 0) lines.push("- Yok.");
+  if (technical.length === 0) lines.push("- None.");
   else for (const f of technical) lines.push(`- \`${f.findingId}\` [${f.severity}][${f.class}] ${f.title}`);
   lines.push("");
-  lines.push("### UX / görsel bulgular");
+  lines.push("### UX / visual findings");
   lines.push("");
-  if (ux.length === 0) lines.push("- Yok.");
+  if (ux.length === 0) lines.push("- None.");
   else for (const f of ux) lines.push(`- \`${f.findingId}\` [${f.severity}][${f.class}] ${f.title}`);
   lines.push("");
 
-  lines.push("## 5. Açık Kalanlar");
+  lines.push("## 5. Open Items");
   lines.push("");
-  if (open.length === 0) lines.push("Açık kalan veya kanıtsız iddia yok.");
+  if (open.length === 0) lines.push("No open items or unsupported claims.");
   else for (const f of open) lines.push(`- \`${f.findingId}\` [${f.class}] ${f.title} — ${f.description}`);
   lines.push("");
 
-  lines.push("## 6. Sınırlar");
+  lines.push("## 6. Limitations");
   lines.push("");
-  lines.push("- Mobil profiller Chromium emülasyonudur; fiziksel cihaz, Safari veya gerçek GPU/ses doğrulaması değildir.");
-  lines.push("- Görsel model olmadan çekirdek çalışır; explore modunda sağlayıcı arızası run'ı `partial` yapabilir, tarayıcı kanıtları korunur.");
-  lines.push("- Model/policy yalnız izinli deklaratif eylemleri isteyebilir; sayfa içi metinler güvenilmeyen veri olarak işlenir.");
-  lines.push("- Her bulgu, bu run'a ait geçerli bir kanıt referansı gerektirir; kanıtsız iddialar `hypothesis` sınıfına düşürülür.");
-  lines.push(`- Bütçe sınırları: wall ${preset.maxWallMs} ms, actions ${preset.maxActions}, model calls ${preset.maxModelCalls}, artifact ${preset.maxArtifactBytes} B, idle ${preset.maxIdleMs} ms.`);
+  lines.push("- Mobile profiles use Chromium emulation; this is not a physical device, Safari, or real GPU/audio verification.");
+  lines.push("- The core runner works without a vision model; in explore mode, a provider failure may mark the run `partial` while preserving browser evidence.");
+  lines.push("- The model/policy can only request allowed declarative actions; in-page text is treated as untrusted data.");
+  lines.push("- Every finding requires a valid evidence reference from this run; unsupported claims are downgraded to `hypothesis`.");
+  lines.push(`- Budget limits: wall ${preset.maxWallMs} ms, actions ${preset.maxActions}, model calls ${preset.maxModelCalls}, artifact ${preset.maxArtifactBytes} B, idle ${preset.maxIdleMs} ms.`);
   lines.push("");
   return lines.join("\n");
 }

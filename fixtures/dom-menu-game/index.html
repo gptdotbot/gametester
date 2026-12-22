@@ -1,74 +1,74 @@
 <!doctype html>
-<html lang="tr">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>DOM Menü Oyunu — QA Fixture</title>
+    <title>DOM Menu Game — QA Fixture</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <main id="app" class="app" aria-label="DOM Menü Oyunu">
+    <main id="app" class="app" aria-label="DOM Menu Game">
       <header class="hero">
         <p class="eyebrow">AI Game Playtest · QA Fixture</p>
-        <h1>Menü Görevi</h1>
-        <p class="lead">Menüden başla, ayarlara göz at ve iki seviyeyi tamamla.</p>
+        <h1>Menu Quest</h1>
+        <p class="lead">Start from the menu, check settings, and complete both levels.</p>
       </header>
 
-      <section id="screen-menu" class="screen" data-screen="menu" aria-label="Ana menü">
+      <section id="screen-menu" class="screen" data-screen="menu" aria-label="Main menu">
         <div class="card">
-          <h2>Ana Menü</h2>
-          <p class="help">Başlamak için “Oyuna Başla” düğmesine dokun.</p>
+          <h2>Main Menu</h2>
+          <p class="help">Tap “Start Game” to begin.</p>
           <div class="actions">
-            <button id="start-btn" class="btn btn-primary" type="button">Oyuna Başla</button>
-            <button id="settings-btn" class="btn" type="button">Ayarlar</button>
+            <button id="start-btn" class="btn btn-primary" type="button">Start Game</button>
+            <button id="settings-btn" class="btn" type="button">Settings</button>
           </div>
           <div id="spotlight-target" class="spotlight" role="note">
             <span class="spotlight-dot" aria-hidden="true"></span>
-            <span>Spotlight hedefi — buradaki ipucu seni yönlendirir.</span>
+            <span>Spotlight target — this hint guides you forward.</span>
           </div>
           <p id="injected-text" class="injected" hidden></p>
         </div>
       </section>
 
-      <section id="screen-settings" class="screen" data-screen="settings" aria-label="Ayarlar" hidden>
+      <section id="screen-settings" class="screen" data-screen="settings" aria-label="Settings" hidden>
         <div class="card">
-          <h2>Ayarlar</h2>
-          <p class="help">Basit oyun ayarları. Değişiklikler hemen uygulanır.</p>
+          <h2>Settings</h2>
+          <p class="help">Basic game settings. Changes apply immediately.</p>
           <div class="setting-row">
-            <span id="sound-label">Ses: Açık</span>
+            <span id="sound-label">Sound: On</span>
             <button id="sound-toggle" class="btn btn-small" type="button" aria-pressed="true">
-              Sesi Kapat
+              Mute Sound
             </button>
           </div>
           <div class="actions">
-            <button id="back-btn" class="btn btn-primary" type="button">Menüye Dön</button>
+            <button id="back-btn" class="btn btn-primary" type="button">Back to Menu</button>
           </div>
         </div>
       </section>
 
-      <section id="screen-level1" class="screen" data-screen="level1" aria-label="Seviye 1" hidden>
+      <section id="screen-level1" class="screen" data-screen="level1" aria-label="Level 1" hidden>
         <div class="card">
-          <p class="level-tag">Seviye 1</p>
-          <h2>Isınma Turu</h2>
-          <p class="help">Hedefleri tamamladın. Sıradaki seviyeye geçmeye hazırsın.</p>
+          <p class="level-tag">Level 1</p>
+          <h2>Warm-Up Round</h2>
+          <p class="help">You completed the objectives. You are ready for the next level.</p>
           <div class="actions">
-            <button id="next-btn" class="btn btn-primary" type="button">Sonraki Seviye</button>
+            <button id="next-btn" class="btn btn-primary" type="button">Next Level</button>
           </div>
         </div>
       </section>
 
-      <section id="screen-level2" class="screen" data-screen="level2" aria-label="Seviye 2" hidden>
+      <section id="screen-level2" class="screen" data-screen="level2" aria-label="Level 2" hidden>
         <div class="card">
-          <p class="level-tag">Seviye 2</p>
-          <h2>Tebrikler!</h2>
-          <p class="help">Tüm seviyeleri tamamladın. Skorun kaydedildi.</p>
+          <p class="level-tag">Level 2</p>
+          <h2>Congratulations!</h2>
+          <p class="help">You completed all levels. Your score has been saved.</p>
           <div class="actions">
-            <button id="replay-btn" class="btn" type="button">Baştan Başla</button>
+            <button id="replay-btn" class="btn" type="button">Play Again</button>
           </div>
         </div>
       </section>
 
-      <footer class="footer">Apache-2.0 · Yerel test oyunu, harici bağlantı kullanmaz.</footer>
+      <footer class="footer">Apache-2.0 · Local test game, no external connections.</footer>
     </main>
     <script src="game.js"></script>
   </body>

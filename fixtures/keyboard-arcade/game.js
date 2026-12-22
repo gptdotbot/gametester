@@ -7,17 +7,17 @@
   const scoreLabel = document.getElementById("score-label");
   const highscoreLabel = document.getElementById("highscore-label");
 
-  // ---- Sabit dünya (mantıksal koordinatlar) ------------------------------
+  // ---- Fixed world (logical coordinates) --------------------------------
   const WORLD_W = 480;
   const WORLD_H = 300;
   const PLAYER_START = { x: 100, y: 200 };
   const PLAYER_RADIUS = 12;
-  const PLAYER_SPEED = 180; // px / saniye
+  const PLAYER_SPEED = 180; // px / second
   const TARGET_RADIUS = 14;
   const HIT_RADIUS = 22;
   const HIGHSCORE_KEY = "keyboard-arcade-highscore";
 
-  // Deterministik hedef listesi (ilk hedef: 220,200)
+  // Deterministic target list (first target: 220,200)
   const TARGETS = [
     { x: 220, y: 200 },
     { x: 360, y: 120 },
@@ -45,7 +45,7 @@
     try {
       window.localStorage.setItem(HIGHSCORE_KEY, String(value));
     } catch {
-      /* localStorage kullanılamıyorsa sessizce devam et */
+      /* Continue silently if localStorage is unavailable */
     }
   }
 
@@ -175,7 +175,7 @@
     }
   }
 
-  // ---- Çizim -------------------------------------------------------------
+  // ---- Rendering --------------------------------------------------------
   let cssW = 0;
   let cssH = 0;
   let dpr = 1;
@@ -220,14 +220,14 @@
 
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * offsetX, dpr * offsetY);
 
-    // Dünya arka planı
+    // World background
     const bg = ctx.createLinearGradient(0, 0, WORLD_W, WORLD_H);
     bg.addColorStop(0, "#102033");
     bg.addColorStop(1, "#15142d");
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, WORLD_W, WORLD_H);
 
-    // Izgara
+    // Grid
     ctx.strokeStyle = "rgba(159, 176, 196, 0.08)";
     ctx.lineWidth = 1;
     for (let x = 0; x <= WORLD_W; x += 40) {
@@ -243,12 +243,12 @@
       ctx.stroke();
     }
 
-    // Çerçeve
+    // Border
     ctx.strokeStyle = "rgba(74, 222, 128, 0.35)";
     ctx.lineWidth = 2;
     ctx.strokeRect(2, 2, WORLD_W - 4, WORLD_H - 4);
 
-    // Hedef
+    // Target
     const target = TARGETS[state.targetIndex];
     const pulse = 1 + Math.sin((time || 0) / 260) * 0.08;
     ctx.save();
@@ -270,7 +270,7 @@
     ctx.stroke();
     ctx.restore();
 
-    // Oyuncu
+    // Player
     const p = state.player;
     ctx.save();
     ctx.shadowColor = "rgba(56, 189, 248, 0.8)";
@@ -289,14 +289,14 @@
     ctx.stroke();
     ctx.restore();
 
-    // HUD (dünya koordinatında)
+    // HUD (in world coordinates)
     ctx.fillStyle = "rgba(238, 244, 251, 0.92)";
     ctx.font = '700 15px "Segoe UI", system-ui, sans-serif';
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
-    ctx.fillText(`Skor: ${state.score}`, 12, 10);
+    ctx.fillText(`Score: ${state.score}`, 12, 10);
     ctx.textAlign = "right";
-    ctx.fillText(`En Yüksek: ${state.highScore}`, WORLD_W - 12, 10);
+    ctx.fillText(`Best: ${state.highScore}`, WORLD_W - 12, 10);
 
     if (state.paused) {
       ctx.fillStyle = "rgba(6, 11, 18, 0.55)";
@@ -309,11 +309,11 @@
     const key = `${state.score}|${state.highScore}`;
     if (!force && key === lastHudKey) return;
     lastHudKey = key;
-    scoreLabel.textContent = `Skor: ${state.score}`;
-    highscoreLabel.textContent = `En Yüksek: ${state.highScore}`;
+    scoreLabel.textContent = `Score: ${state.score}`;
+    highscoreLabel.textContent = `Best: ${state.highScore}`;
   }
 
-  // ---- Ana döngü ---------------------------------------------------------
+  // ---- Main loop --------------------------------------------------------
   let lastTime = 0;
   let rafId = 0;
 

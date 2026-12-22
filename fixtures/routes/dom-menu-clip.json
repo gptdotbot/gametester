@@ -9,7 +9,7 @@
     {
       "description": "Start button still opens level 1",
       "action": { "kind": "tap", "at": { "x": 0.5, "y": 0.3355 } },
-      "postcondition": { "type": "textVisible", "text": "Seviye 1" }
+      "postcondition": { "type": "textVisible", "text": "Level 1" }
     }
   ]
 }

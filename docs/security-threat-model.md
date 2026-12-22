@@ -1,35 +1,35 @@
-# Güvenlik Tehdit Modeli (v0.1)
+# Security Threat Model (v0.1)
 
-## 1. Varlıklar ve Güven Sınırları
+## 1. Assets and Trust Boundaries
 
-- **Güvenilen:** yerel kullanıcı, manifest dosyası (kayıtlı proje), CLI/MCP istemcisi, worker, SQLite veritabanı, run dizini.
-- **Güvenilmeyen:** hedef oyunun DOM metni, canvas/OCR içeriği, console logları, probe değerleri, ağ yanıtları, model çıktısı, dış URL'ler, MCP istemcisinden gelen URI/argümanlar.
-- **Sınırlar:** tarayıcı `BrowserContext` (temiz, kişisel profil yok), worker process'i, MCP stdio kanalı, HTTP(S) egress, dosya sistemi (run dizini dışına çıkış yasak).
+- **Trusted:** local user, manifest file (registered project), CLI/MCP client, worker, SQLite database, run directory.
+- **Untrusted:** target game's DOM text, canvas/OCR content, console logs, probe values, network responses, model output, external URLs, URIs/arguments from the MCP client.
+- **Boundaries:** browser `BrowserContext` (clean, no personal profile), worker process, MCP stdio channel, HTTP(S) egress, filesystem (escaping the run directory is forbidden).
 
-## 2. Tehditler ve Mitigasyonlar
+## 2. Threats and Mitigations
 
-| # | Tehdit | Mitigasyon | Kanıt / Test |
+| # | Threat | Mitigation | Evidence / Test |
 |---|---|---|---|
-| T1 | Manifest dışı hedefe gitme / keyfi URL navigasyonu | Yalnız manifestteki target'lar çözülür; `ActionSpec` şemasında `navigate` yok; `context.route` allowlist dışı origin'i abort eder; `assertSafeLocation` origin doğrular | `tests/unit/contracts.spec.ts`, `tests/security/egress.spec.ts`, `tests/e2e/explore.spec.ts` (navigate denemesi) |
-| T2 | SSRF: private IP / loopback / cloud metadata | `https-url` için private IPv4 (10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, 0/8, 100.64/10, multicast/reserved) ve IPv6 (::1, fc00::/7, fe80::/10, ::ffff:mapped, multicast) engellenir; literal private IP allowlist'te olsa bile bloklanır; hostname'ler için DNS `lookup` ile çözülen adresler kontrol edilir (fail-closed); `localhost`, `.local`, `.internal`, `metadata.google.internal` yasak | `tests/security/egress.spec.ts` |
-| T3 | `local-url` üzerinden diğer yerel portlara erişim | Yalnız manifestteki exact `scheme://host:port` origin izinli; başka port/host engellenir | `tests/security/egress.spec.ts` |
-| T4 | Path traversal / symlink kaçışı (`static-dir`, artifact okuma) | `safeJoin`: absolute/drive/NUL/`..` reddi; `safeRealPath`: `realpath` + kök içi kontrol; static server `%2e%2e` dahil decode edip reddeder; symlink dışarı kaçıyorsa build manifestine alınmaz ve istek 403 | `tests/security/paths.spec.ts`, `tests/security/static-server.spec.ts` |
-| T5 | `file://` ile yerel dosya okuma | `static-dir` her zaman ephemeral loopback HTTP kullanır; lint `file://` kullanımını src'de yasaklar | `tests/security/egress.spec.ts` (`file:` scheme blok), `npm run lint` |
-| T6 | Prompt injection (oyun içi metin/model çıktısı) | DOM metni/probe `<UNTRUSTED_GAME_OBSERVATION>` içine sarılır, kapanış tag'leri kaçırılır; model çıktısı yalnız Zod `ActionSpec` şemasından geçerse çalışır; `navigate`/`evaluate` yok; düşük confidence fallback; URL/shell dönüşümü yok | `tests/security/prompt-injection.spec.ts`, `tests/unit/policies.spec.ts`, `tests/e2e/explore.spec.ts` (inject=1 ve malicious model) |
-| T7 | Secret/PII sızıntısı (log, URL, ZIP) | URL query'de token/key/password/session/sig/code reddedilir; `Authorization/Cookie/Set-Cookie/X-Api-Key` reddedilir; JWT/Bearer/key=value metin maskeleme; `storageState` üretilmez ve ZIP allowlist'inde yok; secret taraması lint'te | `tests/security/redaction.spec.ts`, `tests/contract/packager.spec.ts`, `tests/e2e/runs.spec.ts` (ZIP entries) |
-| T8 | Kayıtsız artifact / raw dosya yolu ile dosya okuma | `get_artifact` ve resource okuma yalnız `(run_id, artifact_id)` SQLite kaydı + `safeRealPath`; ham yol kabul edilmez; geçersiz/kayıtsız ID ve `../` `forbidden` | `tests/e2e/mcp.spec.ts`, `tests/e2e/runs.spec.ts` |
-| T9 | Input takılı kalması (timeout/cancel/crash) | `DesktopInput`/`TouchCdpInput` her hata/abort'ta `mouse.up`/`keyboard.up`/`touchCancel`; `driver.perform` catch + `releaseInputs`; executor `finally` | `tests/unit/inputs.spec.ts`, `tests/e2e/driver.spec.ts` (touchcancel), `tests/e2e/runs.spec.ts` (cancel) |
-| T10 | Aynı profilde eşzamanlı iki worker / yarış | SQLite transaction ile profil kilidi + `lease_generation` fencing; renew başarısızsa abort; expiry sonrası `interrupted` | `tests/contract/store.spec.ts`, `tests/e2e/worker.spec.ts` (SIGKILL) |
-| T11 | Zararlı indirme / popup / dialog | `acceptDownloads: false`; yeni pencereler kapatılır; `dialog` dismiss; service worker blok | `src/drivers/chromium/chromium-driver.ts` (kod incelemesi; otomatik test kapsamı sınırlı) |
-| T12 | Dış model endpoint'ine veri sızıntısı | `openai-compat` public endpoint'i yalnız `allowExternalModel: true` ile kabul eder; varsayılan yerel/private; API key env'den okunur, loglanmaz | `tests/e2e/explore.spec.ts` |
-| T13 | Kaynak tükenmesi (disk/bellek/run) | Wall/action/model/artifact/idle bütçeleri; screenshot kotası; ZIP allowlist; soak testi RSS ve artifact sınırı | `tests/unit/budget.spec.ts`, `tests/e2e/runs.spec.ts` (tiny quota), `tests/e2e/soak.spec.ts` |
-| T14 | Evidence uydurma / yanlış atıf | `validateFindings`: runId eşleşmesi + en az bir geçerli kanıt referansı; aksi halde `hypothesis`/`low` veya red | `tests/unit/validator.spec.ts` |
+| T1 | Navigating outside manifest targets / arbitrary URL navigation | Only manifest targets are resolved; `ActionSpec` schema has no `navigate`; `context.route` aborts non-allowlisted origins; `assertSafeLocation` verifies origin | `tests/unit/contracts.spec.ts`, `tests/security/egress.spec.ts`, `tests/e2e/explore.spec.ts` (navigate attempt) |
+| T2 | SSRF: private IP / loopback / cloud metadata | For `https-url`, private IPv4 (10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, 0/8, 100.64/10, multicast/reserved) and IPv6 (::1, fc00::/7, fe80::/10, ::ffff:mapped, multicast) are blocked; literal private IPs are blocked even if allowlisted; hostnames are checked via DNS `lookup` (fail-closed); `localhost`, `.local`, `.internal`, and `metadata.google.internal` are forbidden | `tests/security/egress.spec.ts` |
+| T3 | Accessing other local ports via `local-url` | Only the exact `scheme://host:port` origin in the manifest is permitted; any other port/host is blocked | `tests/security/egress.spec.ts` |
+| T4 | Path traversal / symlink escape (`static-dir`, artifact reads) | `safeJoin` rejects absolute/drive/NUL/`..`; `safeRealPath` enforces `realpath` + root containment; static server decodes and rejects `%2e%2e`; symlinks escaping root are excluded from the build manifest and return 403 | `tests/security/paths.spec.ts`, `tests/security/static-server.spec.ts` |
+| T5 | Reading local files via `file://` | `static-dir` always uses an ephemeral loopback HTTP server; lint forbids `file://` in `src` | `tests/security/egress.spec.ts` (`file:` scheme block), `npm run lint` |
+| T6 | Prompt injection (in-game text / model output) | DOM text/probe are wrapped in `<UNTRUSTED_GAME_OBSERVATION>` with closing tags escaped; model output runs only if it passes the Zod `ActionSpec` schema; no `navigate`/`evaluate`; low-confidence fallback; no URL/shell execution | `tests/security/prompt-injection.spec.ts`, `tests/unit/policies.spec.ts`, `tests/e2e/explore.spec.ts` (inject=1 and malicious model) |
+| T7 | Secret/PII leakage (logs, URLs, ZIP) | URL query params matching token/key/password/session/sig/code are redacted; `Authorization/Cookie/Set-Cookie/X-Api-Key` headers are redacted; JWT/Bearer/key=value text masking; `storageState` is never created and excluded from ZIP allowlist; secret scanning in lint | `tests/security/redaction.spec.ts`, `tests/contract/packager.spec.ts`, `tests/e2e/runs.spec.ts` (ZIP entries) |
+| T8 | Reading unregistered artifacts / arbitrary file paths | `get_artifact` and resource reads require a `(run_id, artifact_id)` SQLite record + `safeRealPath`; raw paths are rejected; invalid/unregistered IDs and `../` return `forbidden` | `tests/e2e/mcp.spec.ts`, `tests/e2e/runs.spec.ts` |
+| T9 | Stuck input (timeout/cancel/crash) | `DesktopInput`/`TouchCdpInput` send `mouse.up`/`keyboard.up`/`touchCancel` on any error/abort; `driver.perform` catches and calls `releaseInputs`; executor `finally` cleanup | `tests/unit/inputs.spec.ts`, `tests/e2e/driver.spec.ts` (touchcancel), `tests/e2e/runs.spec.ts` (cancel) |
+| T10 | Concurrent workers on the same profile / race condition | SQLite transaction profile lock + `lease_generation` fencing; abort on failed renew; `interrupted` after expiry | `tests/contract/store.spec.ts`, `tests/e2e/worker.spec.ts` (SIGKILL) |
+| T11 | Malicious downloads / popups / dialogs | `acceptDownloads: false`; new pages are closed; `dialog` events dismissed; service workers blocked | `src/drivers/chromium/chromium-driver.ts` (code review; limited automated test coverage) |
+| T12 | Data exfiltration to an external model endpoint | `openai-compat` accepts public endpoints only with `allowExternalModel: true`; local/private by default; API key read from env and never logged | `tests/e2e/explore.spec.ts` |
+| T13 | Resource exhaustion (disk/memory/run) | Wall/action/model/artifact/idle budgets; screenshot quota; ZIP allowlist; soak test RSS and artifact caps | `tests/unit/budget.spec.ts`, `tests/e2e/runs.spec.ts` (tiny quota), `tests/e2e/soak.spec.ts` |
+| T14 | Fabricated evidence / false attribution | `validateFindings` checks runId match + at least one valid evidence reference; otherwise downgrades to `hypothesis`/`low` or rejects | `tests/unit/validator.spec.ts` |
 
-## 3. Artık Riskler (v0.1)
+## 3. Residual Risks (v0.1)
 
-- Chromium motoru ve oyunun kendisi güvenilir olmayan kod çalıştırır; sandbox Chromium'un kendi sandbox'ına ve loopback HTTP sunucusuna dayanır. Host seviyesinde ek konteyner/VM izolasyonu v0.1 kapsamında değildir.
-- `https-url` için DNS kontrolü `context.route` sırasında yapılır; TOCTOU'ya karşı Chromium'un kendi DNS çözümü ile aynı anda değişen DNS (rebinding) tamamen elenemez. Yüksek güvenlikli hedefler için yalnız güvenilir ağlarda kullanın.
-- `openai-compat` sağlayıcısı, `allowExternalModel: true` verildiğinde ekran görüntüsünü ve DOM özetini dış servise gönderir; bu bilinçli bir kullanıcı kararıdır.
-- Prompt injection yapısal olarak etkisizleştirilir (şema + eylem kısıtı), ancak modelin ürettiği zararsız ama yanlış eylemler (ör. yanlış yere tap) run kalitesini düşürebilir; `blocked`/`partial` verdict bunu yansıtır.
-- Görsel inceleme (`UX_review`) otomatik değildir; fixture'lar `probe.visualIssues` ile aday bildirir, gerçek oyunlarda insan veya VLM incelemesi gerekir.
-- Zip paketi checksum içerir ancak imzalı değildir.
+- The Chromium engine and the game itself execute untrusted code; sandboxing relies on Chromium's own sandbox and the loopback HTTP server. Host-level container/VM isolation is out of scope for v0.1.
+- For `https-url`, DNS checks happen during `context.route`; against TOCTOU, DNS rebinding occurring concurrently with Chromium's own DNS resolution cannot be completely eliminated. For high-security targets, use only on trusted networks.
+- When `allowExternalModel: true` is set, the `openai-compat` provider sends screenshots and DOM summaries to an external service; this is an explicit user decision.
+- Prompt injection is structurally neutralized (schema + action constraints), though harmless but wrong actions produced by a model (e.g., tapping the wrong place) can degrade run quality; `blocked`/`partial` verdicts reflect this.
+- Visual review (`UX_review`) is not automated; fixtures report candidates via `probe.visualIssues`, while real games require human or VLM review.
+- The ZIP archive includes checksums but is not cryptographically signed.

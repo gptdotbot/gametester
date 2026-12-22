@@ -160,12 +160,12 @@ function postconditionFinding(
     pc.type === "noHorizontalOverflow" || pc.type === "selectorVisible" ? "ux" : "technical";
   const title =
     pc.type === "noHorizontalOverflow"
-      ? `UI taşması: ${pc.selector}`
+      ? `UI overflow: ${pc.selector}`
       : pc.type === "selectorVisible"
-        ? `Beklenen öğe görünür değil: ${pc.selector}`
+        ? `Expected element not visible: ${pc.selector}`
         : pc.type === "probe"
-          ? `Beklenen durum sağlanmadı: probe.${pc.path}`
-          : `Postcondition başarısız: ${pc.type}`;
+          ? `Expected state not met: probe.${pc.path}`
+          : `Postcondition failed: ${pc.type}`;
   return {
     findingId: newFindingId(),
     runId,
@@ -174,7 +174,7 @@ function postconditionFinding(
     confidence: "medium",
     category,
     title,
-    description: `${detail}. Aksiyon: ${JSON.stringify(spec)}.`,
+    description: `${detail}. Action: ${JSON.stringify(spec)}.`,
     evidenceIds,
     reproduction: `scenario=${scenario.id}; action=${JSON.stringify(spec)}; postcondition=${JSON.stringify(pc)}`,
     validationNote: null,
@@ -411,10 +411,10 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         confidence: "medium",
         category: "ux",
         title: issue.title,
-        description: issue.description ?? "Görsel inceleme gerektiren oyun içi görsel sorun.",
+        description: issue.description ?? "In-game visual issue requiring visual review.",
         evidenceIds: [obs.observationId],
         reproduction: `scenario=${scenario.id}; observation=${obs.observationId}`,
-        validationNote: "Otomatik görsel inceleme adayı (UX_review); mantık hatası olarak sınıflandırılmadı.",
+        validationNote: "Automated visual review candidate (UX_review); not classified as a logic bug.",
         createdAt: new Date().toISOString(),
       });
     }
@@ -773,8 +773,8 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         severity: "P3",
         confidence: "low",
         category: "hypothesis",
-        title: "Keşif sırasında durma (stuck) algılandı",
-        description: "Görsel değişim/aksiyon döngüsü tespit edildi; kurtarma denemeleri tükendi. Oyun hatası olarak etiketlenmedi.",
+        title: "Stuck state detected during exploration",
+        description: "Visual stagnation or action loop detected; recovery attempts exhausted. Not labeled as a game bug.",
         evidenceIds: [execObs.observationId],
         reproduction: `scenario=${scenario.id}`,
         validationNote: null,
@@ -789,8 +789,8 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         severity: "P2",
         confidence: "high",
         category: "environment",
-        title: "Model sağlayıcı hatası",
-        description: `Görsel model çağrısı başarısız oldu; run partial kapatıldı, tarayıcı kanıtları korundu. (${snap.providerFailure() ?? ""})`,
+        title: "Model provider error",
+        description: `Vision model call failed; run closed as partial with browser evidence preserved. (${snap.providerFailure() ?? ""})`,
         evidenceIds: [execObs.observationId],
         reproduction: `scenario=${scenario.id}`,
         validationNote: null,
@@ -805,7 +805,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         severity: "P2",
         confidence: "high",
         category: "environment",
-        title: "Policy yapılandırma hatası",
+        title: "Policy configuration error",
         description: snap.policyError() ?? "",
         evidenceIds: [execObs.observationId],
         reproduction: `scenario=${scenario.id}`,
@@ -821,7 +821,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         severity: "P1",
         confidence: "high",
         category: "environment",
-        title: "Güvenli olmayan navigasyon engellendi",
+        title: "Unsafe navigation blocked",
         description: snap.unsafeNavigation() ?? "",
         evidenceIds: [execObs.observationId],
         reproduction: `scenario=${scenario.id}`,
@@ -837,7 +837,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         severity: "P1",
         confidence: "high",
         category: "environment",
-        title: "Harness çalışma hatası",
+        title: "Harness runtime error",
         description: thrown instanceof Error ? thrown.message : String(thrown),
         evidenceIds: [execObs.observationId],
         reproduction: `scenario=${scenario.id}`,
@@ -851,11 +851,11 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       if (!pf.resolved) {
         pf.finding.class = "confirmed";
         pf.finding.confidence = "high";
-        pf.finding.validationNote = "Aynı postcondition sonraki adımlarda düzelmedi; kalıcı hata olarak doğrulandı.";
+        pf.finding.validationNote = "The same postcondition did not recover in subsequent steps; confirmed as a persistent failure.";
       } else {
         pf.finding.class = "observed_once";
         pf.finding.confidence = "medium";
-        pf.finding.validationNote = "Geçici gözlem: aynı postcondition sonraki adımda sağlandı; kalıcı hata iddia edilmez.";
+        pf.finding.validationNote = "Transient observation: the same postcondition passed in a subsequent step; not claimed as a persistent bug.";
       }
     }
 

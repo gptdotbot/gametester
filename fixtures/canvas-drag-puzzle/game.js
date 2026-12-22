@@ -12,7 +12,7 @@
   const statusEl = document.getElementById("puzzle-status");
   const nextBtn = document.getElementById("next-level-btn");
 
-  // ---- Touch telemetry (test kanıtı için) -------------------------------
+  // ---- Touch telemetry (for test evidence) ------------------------------
   const touchLog =
     Array.isArray(window.__GAME_QA_TOUCH_LOG__) && window.__GAME_QA_TOUCH_LOG__.length >= 0
       ? window.__GAME_QA_TOUCH_LOG__
@@ -35,7 +35,7 @@
     );
   }
 
-  // ---- Geometry (canvas'a göre normalize [0..1] birimler) ----------------
+  // ---- Geometry (normalized [0..1] units relative to canvas) ------------
   const LEVEL1_GRID = { x: 0.1, y: 0.1, g: 0.8 };
   const LEVEL2_GRID = { x: 0.07, y: 0.19, g: 0.62 };
   const CELL1 = LEVEL1_GRID.g / 3;
@@ -84,7 +84,7 @@
     return Math.hypot(a.x - b.x, a.y - b.y);
   }
 
-  // ---- Oyun durumu -------------------------------------------------------
+  // ---- Game state -------------------------------------------------------
   const state = {
     screen: "level1", // level1 | solved | level2 | complete
     level: 1,
@@ -127,7 +127,7 @@
     dragPiece = null;
     activePointer = null;
     nextBtn.hidden = true;
-    statusEl.textContent = "Parçaları hedef hücrelere sürükle.";
+    statusEl.textContent = "Drag the pieces to their target cells.";
   }
 
   function setupLevel2() {
@@ -153,7 +153,7 @@
     dragPiece = null;
     activePointer = null;
     nextBtn.hidden = true;
-    statusEl.textContent = "Doğru renkteki parçayı üstteki yeşil kapıya sürükle.";
+    statusEl.textContent = "Drag the matching piece into the upper green gate.";
   }
 
   function startLevel2Transition() {
@@ -161,7 +161,7 @@
     if (transitionDelayMs > 0) {
       state.transitioning = true;
       nextBtn.hidden = true;
-      statusEl.textContent = "Yükleniyor...";
+      statusEl.textContent = "Loading...";
       dragPiece = null;
       activePointer = null;
       loadTimer = window.setTimeout(() => {
@@ -175,7 +175,7 @@
 
   nextBtn.addEventListener("click", startLevel2Transition);
 
-  // ---- Pointer (mouse + touch) sürükleme ---------------------------------
+  // ---- Pointer (mouse + touch) dragging ---------------------------------
   let cssSize = 0;
   let dpr = 1;
   let activePointer = null;
@@ -237,7 +237,7 @@
     try {
       canvas.setPointerCapture(e.pointerId);
     } catch {
-      /* setPointerCapture bazı ortamlarda desteklenmeyebilir */
+      /* setPointerCapture may not be supported in some environments */
     }
   });
 
@@ -259,7 +259,7 @@
       try {
         canvas.releasePointerCapture(activePointer);
       } catch {
-        /* pointer zaten serbest olabilir */
+        /* pointer may already be released */
       }
     }
     activePointer = null;
@@ -274,15 +274,15 @@
         p.pos = { ...target };
       } else {
         p.pos = { ...p.startPos };
-        statusEl.textContent = "Parça hedefe oturmadı, başlangıç hücresine döndü.";
+        statusEl.textContent = "Piece missed the target and returned to its starting cell.";
       }
       if (state.pieces.every((piece) => piece.placed)) {
         state.screen = "solved";
         state.solved = true;
         nextBtn.hidden = false;
-        statusEl.textContent = "Bulmaca Tamamlandı";
+        statusEl.textContent = "Puzzle Complete";
       } else if (state.pieces.some((piece) => piece.placed)) {
-        statusEl.textContent = "Güzel! Kalan parçayı hedef hücresine sürükle.";
+        statusEl.textContent = "Nice! Drag the remaining piece to its target cell.";
       }
     } else if (state.level === 2) {
       const gate = gateAtPoint(p.pos);
@@ -294,13 +294,13 @@
         p.pos = { x: g.cx, y: g.cy };
         state.screen = "complete";
         state.solved = true;
-        statusEl.textContent = "Tebrikler";
+        statusEl.textContent = "Congratulations";
       } else if (gate) {
         resetPiece(p);
-        statusEl.textContent = "Yanlış kapı! Parça başlangıç hücresine döndü.";
+        statusEl.textContent = "Wrong gate! Piece returned to its starting cell.";
       } else {
         resetPiece(p);
-        statusEl.textContent = "Parçayı doğru kapının üzerine bırak.";
+        statusEl.textContent = "Drop the piece onto the matching gate.";
       }
     }
   }
@@ -317,14 +317,14 @@
     dragPiece = null;
     activePointer = null;
     resetPiece(p);
-    statusEl.textContent = "Sürükleme iptal edildi.";
+    statusEl.textContent = "Drag cancelled.";
   });
 
   canvas.addEventListener("lostpointercapture", () => {
     if (dragPiece) finishDrag();
   });
 
-  // ---- Koordinat normalizasyonu (viewport) -------------------------------
+  // ---- Coordinate normalization (viewport) ------------------------------
   function viewportSize() {
     return {
       w: document.documentElement.clientWidth || window.innerWidth,
@@ -381,7 +381,7 @@
     return null;
   }
 
-  // ---- Çizim -------------------------------------------------------------
+  // ---- Rendering --------------------------------------------------------
   function syncCanvas() {
     const rect = canvasRect();
     const size = rect.width;
@@ -413,14 +413,14 @@
     ctx.lineWidth = Math.max(2, size * 0.16);
     const bodyW = size * 0.9;
     const bodyH = size * 0.62;
-    // Kilit gövdesi
+    // Lock body
     roundRectPath(ctx, cx - bodyW / 2, cy - bodyH * 0.1, bodyW, bodyH, size * 0.12);
     ctx.fill();
-    // Kilit kancası
+    // Lock shackle
     ctx.beginPath();
     ctx.arc(cx, cy - bodyH * 0.1, size * 0.28, Math.PI, 0);
     ctx.stroke();
-    // Anahtar deliği
+    // Keyhole
     ctx.fillStyle = "#1c2333";
     ctx.beginPath();
     ctx.arc(cx, cy + bodyH * 0.15, size * 0.09, 0, Math.PI * 2);
@@ -456,7 +456,7 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, size, size);
 
-    // Arka plan
+    // Background
     const bg = ctx.createLinearGradient(0, 0, size, size);
     bg.addColorStop(0, "#152233");
     bg.addColorStop(1, "#1a1830");
@@ -472,7 +472,7 @@
       const g = grid.g * size;
       const cell = g / 3;
 
-      // Hücreler
+      // Cells
       for (let row = 0; row < 3; row += 1) {
         for (let col = 0; col < 3; col += 1) {
           const x = gx + col * cell;
@@ -486,7 +486,7 @@
         }
       }
 
-      // Hedef hücreler
+      // Target cells
       for (const p of state.pieces) {
         const target = cellCenter(p.targetCol, p.targetRow, 1);
         const tx = target.x * size;
@@ -526,7 +526,7 @@
         }
       }
 
-      // Sağ kenardaki iki kapı (üst: yeşil, alt: turuncu)
+      // Two gates on the right edge (upper: green, lower: orange)
       for (const id of ["upper", "lower"]) {
         const gate = gateGeometry(id);
         const x = gate.x * size;
@@ -540,7 +540,7 @@
         ctx.strokeStyle = gate.color;
         ctx.lineWidth = Math.max(2, size * 0.009);
         ctx.stroke();
-        // Kapı kolu
+        // Gate handle
         ctx.fillStyle = gate.color;
         ctx.beginPath();
         ctx.arc(x + w * 0.78, y + h * 0.5, Math.max(2, size * 0.012), 0, Math.PI * 2);
@@ -549,12 +549,12 @@
         ctx.font = `700 ${Math.round(size * 0.036)}px "Segoe UI", system-ui, sans-serif`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(id === "upper" ? "ÜST" : "ALT", x + w * 0.42, y + h * 0.5);
+        ctx.fillText(id === "upper" ? "TOP" : "BOT", x + w * 0.42, y + h * 0.5);
         ctx.restore();
       }
     }
 
-    // Parçalar (sürüklenen en üstte)
+    // Pieces (dragged piece on top)
     const ordered = [...state.pieces].sort((a, b) => Number(a.dragging) - Number(b.dragging));
     for (const p of ordered) {
       const cell = level === 2 ? CELL2 : CELL1;
@@ -598,7 +598,7 @@
       ctx.restore();
     }
 
-    // Görsel kilit çakışması (?bug=lock-overlap)
+    // Visual lock overlap (?bug=lock-overlap)
     if (lockOverlap) {
       if (level === 1) {
         for (const p of state.pieces) {
@@ -613,13 +613,13 @@
       }
     }
 
-    // Durum bandı (çözüldü / yükleniyor / tamamlandı)
+    // Status banner (solved / loading / complete)
     if (state.transitioning) {
-      drawBanner("Yükleniyor...", size);
+      drawBanner("Loading...", size);
     } else if (state.screen === "solved") {
-      drawBanner("Bulmaca Tamamlandı", size);
+      drawBanner("Puzzle Complete", size);
     } else if (state.screen === "complete") {
-      drawBanner("Tebrikler", size);
+      drawBanner("Congratulations", size);
     }
   }
 
@@ -660,9 +660,9 @@
       visualIssues: lockOverlap
         ? Object.freeze([
             Object.freeze({
-              title: "Kilit görseli hedef boşluğunu kaplıyor",
+              title: "Lock graphic overlaps the target slot",
               description:
-                "Hedef hücre/boşluk üzerine çizilen kilit ikonu hedef alanı görsel olarak örtüyor; sürükleme mantığı çalışmaya devam ediyor.",
+                "The lock icon drawn over the target cell/slot visually obscures the target area; drag logic continues to work.",
               severity: "P2",
             }),
           ])

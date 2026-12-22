@@ -1,28 +1,28 @@
 <!doctype html>
-<html lang="tr">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>WebGL Kamera Kutusu — QA Fixture</title>
+    <title>WebGL Camera Box — QA Fixture</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <main class="app" aria-label="WebGL Kamera Kutusu">
+    <main class="app" aria-label="WebGL Camera Box">
       <header class="hero">
         <p class="eyebrow">AI Game Playtest · QA Fixture</p>
-        <h1>WebGL Kamera Kutusu</h1>
-        <p class="lead">Dönen küpü sürükleyerek ya da ok tuşlarıyla döndür. Saf WebGL2, harici kütüphane yok.</p>
+        <h1>WebGL Camera Box</h1>
+        <p class="lead">Rotate the spinning cube by dragging or using the arrow keys. Pure WebGL2, no external libraries.</p>
       </header>
 
       <section class="stage-wrap">
         <div class="stage">
-          <canvas id="gl-canvas" width="460" height="460" aria-label="WebGL2 küp sahnesi"></canvas>
+          <canvas id="gl-canvas" width="460" height="460" aria-label="WebGL2 cube scene"></canvas>
           <div id="gl-status" class="gl-status" role="alert" hidden></div>
         </div>
-        <p class="help-line">Fare / dokunmatik sürükleme veya <kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd></p>
+        <p class="help-line">Mouse / touch drag or <kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd></p>
       </section>
 
-      <footer class="footer">Apache-2.0 · Ham WebGL2 shader, harici bağlantı yok.</footer>
+      <footer class="footer">Apache-2.0 · Raw WebGL2 shaders, no external connections.</footer>
     </main>
     <script src="game.js"></script>
   </body>

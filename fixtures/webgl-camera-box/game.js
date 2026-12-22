@@ -17,7 +17,7 @@
     };
   }
 
-  // ---- Durum -------------------------------------------------------------
+  // ---- State ------------------------------------------------------------
   let gl = null;
   let webglAvailable = true;
   let contextLost = false;
@@ -32,7 +32,7 @@
     statusEl.hidden = false;
   }
 
-  // ---- Mat4 yardımcıları (sütun-baskın) ----------------------------------
+  // ---- Mat4 helpers (column-major) --------------------------------------
   function mat4Identity() {
     const m = new Float32Array(16);
     m[0] = 1;
@@ -98,7 +98,7 @@
     return out;
   }
 
-  // ---- Geometri: 24 köşe (6 yüz × 4) + indeksler --------------------------
+  // ---- Geometry: 24 vertices (6 faces × 4) + indices --------------------
   function buildCube() {
     const s = 0.85;
     const faces = [
@@ -187,7 +187,7 @@ void main() {
 
     if (!gl) {
       webglAvailable = false;
-      showStatus("WebGL2 desteklenmiyor. Lütfen WebGL2 destekleyen bir tarayıcı kullanın.");
+      showStatus("WebGL2 is not supported. Please use a browser that supports WebGL2.");
       return false;
     }
 
@@ -195,7 +195,7 @@ void main() {
     const fs = compileShader(gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
     if (!vs || !fs) {
       webglAvailable = false;
-      showStatus("WebGL2 shader derlenemedi. Sahne gösterilemiyor.");
+      showStatus("Failed to compile WebGL2 shaders. Scene cannot be displayed.");
       return false;
     }
 
@@ -207,7 +207,7 @@ void main() {
     gl.deleteShader(fs);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
       webglAvailable = false;
-      showStatus("WebGL2 programı bağlanamadı. Sahne gösterilemiyor.");
+      showStatus("Failed to link WebGL2 program. Scene cannot be displayed.");
       return false;
     }
 
@@ -247,9 +247,9 @@ void main() {
     return true;
   }
 
-  // ---- Bağlam kaybı ------------------------------------------------------
+  // ---- Context loss -----------------------------------------------------
   canvas.addEventListener("webglcontextlost", () => {
-    // Bilinçli olarak preventDefault() çağrılmaz: kayıp kalıcıdır.
+    // Intentionally do not call preventDefault(): loss is permanent.
     contextLost = true;
     showStatus("WebGL context lost");
   });
@@ -271,7 +271,7 @@ void main() {
     }, 1200);
   }
 
-  // ---- Girdi: pointer drag + ok tuşları ----------------------------------
+  // ---- Input: pointer drag + arrow keys ---------------------------------
   const pressed = new Set();
   let dragging = false;
   let dragPointer = null;
@@ -287,7 +287,7 @@ void main() {
     try {
       canvas.setPointerCapture(e.pointerId);
     } catch {
-      /* desteklenmeyebilir */
+      /* may not be supported */
     }
     e.preventDefault();
   });
@@ -332,7 +332,7 @@ void main() {
     pressed.clear();
   });
 
-  // ---- Render döngüsü ----------------------------------------------------
+  // ---- Render loop ------------------------------------------------------
   function syncCanvas() {
     const rect = canvas.getBoundingClientRect();
     const size = rect.width;
@@ -357,7 +357,7 @@ void main() {
     const dt = clamp((now - lastTime) / 1000, 0, 0.05);
     lastTime = now;
 
-    // Ok tuşlarıyla döndürme
+    // Rotate with arrow keys
     const keySpeed = 1.4;
     if (pressed.has("ArrowLeft")) rotation.y -= keySpeed * dt;
     if (pressed.has("ArrowRight")) rotation.y += keySpeed * dt;
@@ -365,7 +365,7 @@ void main() {
     if (pressed.has("ArrowDown")) rotation.x += keySpeed * dt;
     rotation.x = clamp(rotation.x, -1.45, 1.45);
 
-    // Hafif otomatik dönüş (sahne canlı kalsın)
+    // Gentle auto-rotation (keeps scene alive)
     rotation.y += 0.25 * dt;
 
     syncCanvas();

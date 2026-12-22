@@ -1,17 +1,17 @@
 <!doctype html>
-<html lang="tr">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Canvas Sürükleme Bulmacası — QA Fixture</title>
+    <title>Canvas Drag Puzzle — QA Fixture</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <main class="app" aria-label="Canvas Sürükleme Bulmacası">
+    <main class="app" aria-label="Canvas Drag Puzzle">
       <header class="hero">
         <p class="eyebrow">AI Game Playtest · QA Fixture</p>
-        <h1>Canvas Sürükleme Bulmacası</h1>
-        <p class="lead">Renkli parçaları parmağınla ya da fareyle hedefe sürükle.</p>
+        <h1>Canvas Drag Puzzle</h1>
+        <p class="lead">Drag the colored pieces to their targets using touch or mouse.</p>
       </header>
 
       <section class="stage-wrap">
@@ -20,18 +20,18 @@
             id="puzzle-canvas"
             width="420"
             height="420"
-            aria-label="Bulmaca tahtası"
+            aria-label="Puzzle board"
           ></canvas>
         </div>
         <p id="puzzle-status" class="status" role="status" aria-live="polite">
-          Parçaları hedef hücrelere sürükle.
+          Drag the pieces to their target cells.
         </p>
         <button id="next-level-btn" class="btn btn-primary" type="button" hidden>
-          Sonraki Seviye
+          Next Level
         </button>
       </section>
 
-      <footer class="footer">Apache-2.0 · Tek canvas, harici bağımlılık yok.</footer>
+      <footer class="footer">Apache-2.0 · Single canvas, no external dependencies.</footer>
     </main>
     <script src="game.js"></script>
   </body>

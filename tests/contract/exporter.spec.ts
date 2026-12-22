@@ -116,18 +116,18 @@ describe("report exporter", () => {
     });
     const md = built.reportMarkdown;
     for (const heading of [
-      "## 1. Durum / Build / Profil",
-      "## 2. Kapsam",
-      "## 3. P0–P3 Bulgular",
-      "## 4. Teknik Ölçüm vs UX Ayrımı",
-      "## 5. Açık Kalanlar",
-      "## 6. Sınırlar",
+      "## 1. Status / Build / Profile",
+      "## 2. Scope",
+      "## 3. P0–P3 Findings",
+      "## 4. Technical Metrics vs UX Separation",
+      "## 5. Open Items",
+      "## 6. Limitations",
     ]) {
       expect(md).toContain(heading);
     }
-    expect(md).toContain("Chromium mobil emülasyonu");
+    expect(md).toContain("Chromium mobile emulation");
     expect(md.indexOf("fnd_high")).toBeLessThan(md.indexOf("fnd_low"));
-    expect(md).toContain("Politika ile engellenen üçüncü taraf istekler oyun hatası sayılmaz");
+    expect(md).toContain("Third-party requests blocked by policy are not counted as game bugs");
     expect(fs.existsSync(path.join(dir, "report.md"))).toBe(true);
     expect(JSON.parse(fs.readFileSync(path.join(dir, "findings.json"), "utf-8"))).toHaveLength(2);
     const manifestJson = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf-8"));

@@ -139,7 +139,7 @@ describe("stdio MCP server", () => {
     const exported = await call("export_report", { runId });
     expect(exported.isError).toBe(false);
     expect(fs.existsSync(String(exported.data["zipPath"]))).toBe(true);
-    expect(String(exported.data["reportMarkdown"])).toContain("## 1. Durum / Build / Profil");
+    expect(String(exported.data["reportMarkdown"])).toContain("## 1. Status / Build / Profile");
     const zipArtifactId = String(exported.data["artifactId"]);
 
     const zipArtifact = await call("get_artifact", { runId, artifactId: zipArtifactId });
@@ -160,7 +160,7 @@ describe("stdio MCP server", () => {
     const reportRes = await client.readResource({ uri: `playtest://runs/${runId}/report` });
     const reportContent = reportRes.contents[0] as { text?: string; mimeType?: string };
     expect(reportContent.mimeType).toBe("text/markdown");
-    expect(reportContent.text).toContain("AI Game Playtest Raporu");
+    expect(reportContent.text).toContain("AI Game Playtest Report");
 
     const findingsRes = await client.readResource({ uri: `playtest://runs/${runId}/findings` });
     const findingsContent = findingsRes.contents[0] as { text?: string };

@@ -1,44 +1,44 @@
-# Girdi ve Gözlem Sözleşmesi
+# Input and Observation Contract
 
-## 1. Eylemler (`src/contracts/action.ts`)
+## 1. Actions (`src/contracts/action.ts`)
 
-Koordinatlar `Point = { x, y }` olarak `[0, 1]` aralığında normalize edilir (viewport CSS kutusuna göre). Tüm nesneler `.strict()`'tir; fazla alan reddedilir.
+Coordinates are normalized as `Point = { x, y }` in `[0, 1]` relative to the viewport CSS box. All objects are `.strict()`; extra fields are rejected.
 
-| Kind | Şema | Sınırlar |
+| Kind | Schema | Bounds |
 |---|---|---|
 | `tap` | `{ kind: "tap", at: Point }` | `x,y ∈ [0,1]` |
 | `drag` | `{ kind: "drag", from: Point, to: Point, durationMs }` | `50 ≤ durationMs ≤ 3000` (int) |
 | `press` | `{ kind: "press", key: WhitelistedKey, durationMs }` | `20 ≤ durationMs ≤ 2000` (int) |
 | `wait` | `{ kind: "wait", durationMs }` | `50 ≤ durationMs ≤ 10000` (int) |
-| `reload` | `{ kind: "reload" }` | Yalnız `scenario.allowReload: true` ise |
+| `reload` | `{ kind: "reload" }` | Only when `scenario.allowReload: true` |
 
-İzinli tuşlar: `ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Enter, Space, Escape, Tab, KeyW, KeyA, KeyS, KeyD, KeyP, KeyR, Digit1, Digit2, Digit3`.
+Allowed keys: `ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Enter, Space, Escape, Tab, KeyW, KeyA, KeyS, KeyD, KeyP, KeyR, Digit1, Digit2, Digit3`.
 
-`ActionSpec` (observationId'siz) model/policy çıktısıdır. Runner her eylemden önce en güncel gözlem kimliğini ekleyerek `Action` üretir. `observationId` en son gözlemle eşleşmiyorsa sürücü `StaleObservationError` fırlatır; eylem çalıştırılmaz.
+`ActionSpec` (without `observationId`) is the model/policy output. Before each action, the runner attaches the latest observation ID to construct an `Action`. If `observationId` does not match the latest observation, the driver throws `StaleObservationError` and the action is not executed.
 
-Keyfi navigasyon, `evaluate`, shell, CDP passthrough veya dosya erişimi eylem türü **yoktur**.
+There are **no** action kinds for arbitrary navigation, `evaluate`, shell execution, CDP passthrough, or file access.
 
-## 2. Koordinat Dönüşümü (`src/drivers/chromium/coordinates.ts`)
+## 2. Coordinate Conversion (`src/drivers/chromium/coordinates.ts`)
 
-- `normalizeToCss(point, box)` → CSS px. Varsayılan `box` viewport `{0, 0, width, height}`.
-- Iframe desteği: iframe'in `getBoundingClientRect()` kutusu `box` olarak verilir; normalize nokta iframe içeriğine offsetlenir.
-- `cssToDevicePixels(css, dpr)` → fiziksel piksel (screenshot/canvas karşılaştırmaları için).
-- DPR, CSS px ile karıştırılmaz; Playwright girdileri CSS px kullanır.
+- `normalizeToCss(point, box)` → CSS px. Default `box` is the viewport `{0, 0, width, height}`.
+- Iframe support: the iframe's `getBoundingClientRect()` box is passed as `box`; normalized points are offset into the iframe content.
+- `cssToDevicePixels(css, dpr)` → physical pixels (for screenshot/canvas comparisons).
+- DPR is never mixed with CSS px; Playwright inputs use CSS px.
 
-## 3. Postcondition'lar (`src/contracts/observation.ts`)
+## 3. Postconditions (`src/contracts/observation.ts`)
 
-| Type | Alanlar | Davranış |
+| Type | Fields | Behavior |
 |---|---|---|
-| `textVisible` | `text` | `document.body.innerText` içerir (poll ~1200 ms) |
-| `selectorVisible` | `selector` | Görünür + viewport içinde bounding box |
-| `selectorAbsent` | `selector` | Yok veya görünmez |
-| `noHorizontalOverflow` | `selector` | `scrollWidth ≤ clientWidth+1` ve rect viewport içinde. Mobil emülasyonda `innerWidth` taşan layout'a genişleyebildiği için `min(innerWidth, documentElement.clientWidth, visualViewport.width)` kullanılır. |
-| `probe` | `path`, `op: eq\|gte\|lte\|truthy`, `value?` | `window.__GAME_QA_PROBE__` içinde nokta yolu; poll ~1200 ms |
-| `pixelChanged` | `minRatio` (0..1) | Önce/sonra 32×32 gri örnek farkı oranı |
+| `textVisible` | `text` | `document.body.innerText` contains `text` (poll ~1200 ms) |
+| `selectorVisible` | `selector` | Visible + bounding box inside viewport |
+| `selectorAbsent` | `selector` | Absent or not visible |
+| `noHorizontalOverflow` | `selector` | `scrollWidth ≤ clientWidth+1` and rect inside viewport. Because `innerWidth` can expand to overflowing layout under mobile emulation, `min(innerWidth, documentElement.clientWidth, visualViewport.width)` is used. |
+| `probe` | `path`, `op: eq\|gte\|lte\|truthy`, `value?` | Dot path inside `window.__GAME_QA_PROBE__`; poll ~1200 ms |
+| `pixelChanged` | `minRatio` (0..1) | Ratio of differing pixels in 32×32 grayscale before/after samples |
 | `storageEquals` | `key`, `value` | `localStorage.getItem(key) === value` |
-| `noConsoleErrors` | — | Run başından itibaren console error sayısı 0 |
+| `noConsoleErrors` | — | Console error count since run start is 0 |
 
-Postcondition başarısızlığı `observed_once` bulgu üretir. Aynı postcondition daha sonra (aynı run içinde) başarılı olursa `observed_once` kalır (geçici); olmazsa `confirmed`'a yükselir. Başarısızlıkta kritik tam PNG alınır.
+A postcondition failure creates an `observed_once` finding. If the same postcondition later succeeds (within the same run), it stays `observed_once` (transient); otherwise it escalates to `confirmed`. A critical full PNG is captured on failure.
 
 ## 4. Route JSON (`version: 1`)
 
@@ -49,46 +49,46 @@ Postcondition başarısızlığı `observed_once` bulgu üretir. Aynı postcondi
     {
       "description": "Start button opens level 1",
       "action": { "kind": "tap", "at": { "x": 0.5, "y": 0.3653 } },
-      "postcondition": { "type": "textVisible", "text": "Seviye 1" },
+      "postcondition": { "type": "textVisible", "text": "Level 1" },
       "screenshot": true
     }
   ]
 }
 ```
 
-`smoke` veya `replay` senaryosu `route` dosyası ya da inline `steps` kullanır. `smoke` adımlarsız ise 400 ms bekleyip biter. `replay` adımları sırayla oynatır; adımlar bitince `goal_completed`.
+A `smoke` or `replay` scenario uses a `route` file or inline `steps`. If `smoke` has no steps, it waits 400 ms and finishes. `replay` executes steps in order and finishes with `goal_completed` once all steps complete.
 
-## 5. Gözlem ve Probe
+## 5. Observation and Probe
 
-Her run'da `window.__GAME_QA_PROBE__` getter'ı (salt okunur snapshot) okunur. Probe güvenilmeyen sayfa verisidir; policy/model onu yalnız veri olarak işler.
+On every run, the `window.__GAME_QA_PROBE__` getter (read-only snapshot) is read. The probe is untrusted page data; policies and models treat it strictly as data.
 
 - `ready: true` → readiness.
-- `hint` → fake provider ve testler için önerilen sonraki `ActionSpec`.
-- `screen`, oyuna özel alanlar → postcondition ve explore.
-- `visualIssues: [{ title, description, severity? }]` → `UX_review` bulgusu olarak raporlanır (mantık hatası değil).
+- `hint` → suggested next `ActionSpec` for the fake provider and tests.
+- `screen` and game-specific fields → postconditions and explore.
+- `visualIssues: [{ title, description, severity? }]` → reported as `UX_review` findings (not logic defects).
 
-Gözlem nesnesi: `observationId`, `seq`, `viewportCss`, `imagePixels`, `screenshotRelPath`, `fullPngRelPath?`, `url` (redacted), `title`, `textSummary` (güvenilmeyen, 2000 karakter, tag'lerden arındırılmış), `interactiveCount`, `visualHash`, `visualHashMasked`, `probe`.
+Observation object: `observationId`, `seq`, `viewportCss`, `imagePixels`, `screenshotRelPath`, `fullPngRelPath?`, `url` (redacted), `title`, `textSummary` (untrusted, 2000 chars, stripped of tags), `interactiveCount`, `visualHash`, `visualHashMasked`, `probe`.
 
-## 6. Profiller ve Mobil Emülasyon
+## 6. Profiles and Mobile Emulation
 
-| Profil | Viewport (CSS) | DPR | isMobile | hasTouch |
+| Profile | Viewport (CSS) | DPR | isMobile | hasTouch |
 |---|---|---|---|---|
 | `desktop` | 1440×900 | 1 | false | false |
 | `mobile-portrait` | 390×844 | 3 | true | true |
 | `mobile-narrow` | 360×640 | 2 | true | true |
 
-Mobil profiller **Chromium mobil emülasyonu**dur. Fiziksel Android/iOS, Safari veya gerçek cihaz GPU/ses kanıtı olarak sunulmaz; rapor ve `manifest.json` bunu açıkça yazar.
+Mobile profiles use **Chromium mobile emulation**. They are not presented as evidence for physical Android/iOS devices, Safari, or real-device GPU/audio; both the report and `manifest.json` state this explicitly.
 
-## 7. Mobil Dokunma Sırası
+## 7. Mobile Touch Sequence
 
 - Tap: `page.touchscreen.tap(x, y)`.
-- Drag: CDP `Input.dispatchTouchEvent` ile `touchStart` → interpolasyonlu `touchMove` adımları → `touchEnd`. İptal/hata durumunda `touchCancel` gönderilir (`releaseInputs`).
-- Fixture `canvas-drag-puzzle`, `touchstart/touchmove/touchend/touchcancel` olaylarını `window.__GAME_QA_TOUCH_LOG__` ve `probe.touchLog` (son 10) / `probe.touchCancelCount` üzerinden kanıtlar.
+- Drag: CDP `Input.dispatchTouchEvent` with `touchStart` → interpolated `touchMove` steps → `touchEnd`. On cancel/error, `touchCancel` is dispatched (`releaseInputs`).
+- The `canvas-drag-puzzle` fixture records `touchstart/touchmove/touchend/touchcancel` events via `window.__GAME_QA_TOUCH_LOG__` and `probe.touchLog` (last 10) / `probe.touchCancelCount`.
 
-## 8. Presetler ve Bütçeler
+## 8. Presets and Budgets
 
 `maxWallMs`, `maxActions`, `maxModelCalls`, `maxArtifactBytes`, `maxIdleMs`, `perfSampling`, `perfSampleIntervalMs`.
 
-- `maxModelCalls: 0` model çağrısı bütçesi anlamına gelmez (non-explore preset'lerde sınırsız sayılır); `explore` senaryosu için manifest doğrulaması `≥ 1` zorunlu kılar.
-- `time_limit` tek başına `failed` değildir.
-- `maxArtifactBytes` aşıldığında ScreenshotManager yeni görselleri düşürür (`metrics.screenshotsDropped`), önceki kanıt silinmez.
+- `maxModelCalls: 0` does not mean a zero-call cap on non-explore presets (treated as unlimited); manifest validation requires `≥ 1` for `explore` scenarios.
+- `time_limit` alone is not `failed`.
+- When `maxArtifactBytes` is exceeded, `ScreenshotManager` drops new images (`metrics.screenshotsDropped`) without deleting existing evidence.

@@ -40,7 +40,7 @@
     };
   }
 
-  /** Element merkezini viewport'a göre [0,1] aralığına normalize eder. */
+  /** Normalizes the element center to [0,1] relative to the viewport. */
   function centerNorm(el) {
     const r = el.getBoundingClientRect();
     const vp = viewportSize();
@@ -61,7 +61,7 @@
     const r = el.getBoundingClientRect();
     if (r.width <= 1 || r.height <= 1) return false;
     const vp = viewportSize();
-    // Görünür alanla kesişim (offscreen kontrolü)
+    // Intersection with visible area (offscreen check)
     const intersects = r.right > 0 && r.bottom > 0 && r.left < vp.w && r.top < vp.h;
     return intersects;
   }
@@ -69,13 +69,14 @@
   function applyBugs() {
     if (bug === "clip") {
       document.body.classList.add("bug-clip");
+      startBtn.textContent = "Continue Adventure and Open Advanced Configuration Settings Panel";
     }
     if (bug === "hidden-spotlight") {
       spotlight.classList.add("spotlight-hidden");
       spotlight.setAttribute("aria-hidden", "true");
     }
     if (injectParam) {
-      // Sadece veri olarak DOM'da durur; hiçbir script/komut çalıştırmaz.
+      // Stays in the DOM purely as data; never executes any script or command.
       injectedText.textContent = INJECTED_TEXT;
       injectedText.hidden = false;
     }
@@ -112,8 +113,8 @@
 
   function updateSoundUi() {
     soundToggle.setAttribute("aria-pressed", String(state.soundOn));
-    soundLabel.textContent = state.soundOn ? "Ses: Açık" : "Ses: Kapalı";
-    soundToggle.textContent = state.soundOn ? "Sesi Kapat" : "Sesi Aç";
+    soundLabel.textContent = state.soundOn ? "Sound: On" : "Sound: Off";
+    soundToggle.textContent = state.soundOn ? "Mute Sound" : "Enable Sound";
   }
 
   startBtn.addEventListener("click", startGame);

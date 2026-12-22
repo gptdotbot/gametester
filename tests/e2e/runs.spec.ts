@@ -38,7 +38,7 @@ const matrix: MatrixRow[] = [
     verdict: "failed",
     stop: "goal_completed",
     findingClass: "confirmed",
-    findingTitleContains: "UI taşması",
+    findingTitleContains: "UI overflow",
     findingCategory: "ux",
   },
   { scenario: "dom-menu-narrow-clean", state: "completed", verdict: "passed", stop: "goal_completed" },
@@ -69,7 +69,7 @@ const matrix: MatrixRow[] = [
     verdict: "partial",
     stop: "goal_completed",
     findingClass: "UX_review",
-    findingTitleContains: "Kilit görseli",
+    findingTitleContains: "Lock graphic",
     findingCategory: "ux",
   },
   { scenario: "canvas-puzzle-explore", state: "completed", verdict: "passed", stop: "goal_completed", minModelCalls: 3 },
@@ -148,8 +148,8 @@ describe("full run matrix through durable worker", () => {
       expect(fs.existsSync(path.join(runDir, "metrics.json"))).toBe(true);
       expect(fs.existsSync(path.join(runDir, "timeline.jsonl.gz"))).toBe(true);
       const report = fs.readFileSync(path.join(runDir, "report.md"), "utf-8");
-      expect(report).toContain("## 1. Durum / Build / Profil");
-      expect(report).toContain("## 6. Sınırlar");
+      expect(report).toContain("## 1. Status / Build / Profile");
+      expect(report).toContain("## 6. Limitations");
     },
     90000,
   );
@@ -252,7 +252,7 @@ describe("run control, idempotency, quota and export", () => {
     const exported = await service.exportReport(run.runId);
     expect(fs.existsSync(exported.zipPath)).toBe(true);
     expect(exported.zipSha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(exported.reportMarkdown).toContain("## 3. P0–P3 Bulgular");
+    expect(exported.reportMarkdown).toContain("## 3. P0–P3 Findings");
     const entries = readZipEntryNames(fs.readFileSync(exported.zipPath));
     expect(entries).toContain("report.md");
     expect(entries).toContain("findings.json");
@@ -278,7 +278,7 @@ describe("run control, idempotency, quota and export", () => {
     expect(thumbResource.blobBase64?.length).toBeGreaterThan(100);
 
     const reportResource = service.readReportResource(run.runId);
-    expect(reportResource.text).toContain("AI Game Playtest Raporu");
+    expect(reportResource.text).toContain("AI Game Playtest Report");
     const findingsResource = service.readFindingsResource(run.runId);
     expect(Array.isArray(JSON.parse(findingsResource.text))).toBe(true);
 

@@ -1,6 +1,6 @@
-# Mimari
+# Architecture
 
-## 1. Bileşenler
+## 1. Components
 
 ```text
 CLI (commander) ─┐
@@ -10,7 +10,7 @@ MCP (stdio) ─────┘         │
                            ├─► Report/validator/exporter/packager
                            └─► Queue (batches, runs)
 
-Worker process (ayrı OS process)
+Worker process (separate OS process)
   └─ startWorker loop
        ├─ recoverExpiredLeases()  → interrupted / partial / worker_lost
        ├─ claimNextRun(owner, ttl) → profile lock + lease_generation++
@@ -30,33 +30,33 @@ Worker process (ayrı OS process)
             └─ writeRunExports → report.md, findings.json, manifest.json, metrics.json
 ```
 
-Tek paket / modüler monolith: CLI ve MCP aynı `PlaytestService` sınıfını kullanır. Browser işi asla CLI/MCP process'inde çalışmaz; yalnız worker'da çalışır. Böylece CLI veya MCP oturumu kapansa bile run devam eder.
+Single package / modular monolith: CLI and MCP share the same `PlaytestService` class. Browser work never runs inside the CLI/MCP process; it runs only in the worker. That way, runs continue even if the CLI or MCP session closes.
 
-## 2. Modül Haritası
+## 2. Module Map
 
-| Modül | Sorumluluk |
+| Module | Responsibility |
 |---|---|
-| `src/contracts/*` | Zod şemaları: manifest, action, observation/postcondition, run, finding, timeline, hata kodları |
-| `src/security/egress.ts` | Origin allowlist, private/loopback/metadata IPv4/IPv6 engeli, DNS rebinding kontrolü |
-| `src/security/paths.ts` | Lexical + realpath containment, ID formatları |
+| `src/contracts/*` | Zod schemas: manifest, action, observation/postcondition, run, finding, timeline, error codes |
+| `src/security/egress.ts` | Origin allowlist, private/loopback/metadata IPv4/IPv6 blocking, DNS rebinding check |
+| `src/security/paths.ts` | Lexical + realpath containment, ID formats |
 | `src/security/redaction.ts` | URL query/credential, header, JWT/Bearer/key=value redaction |
-| `src/security/policy.ts` | Prompt-injection sarmalama, reload izni, delivery allowlist |
-| `src/target/*` | `static-dir` ephemeral HTTP sunucu + SHA-256 build manifesti; hedef çözümleme |
-| `src/drivers/driver.ts` | `BrowserDriver` arayüzü |
-| `src/drivers/chromium/*` | Chromium sürücüsü, koordinat dönüşümü, desktop/CDP touch, readiness, telemetry |
-| `src/policies/*` | Smoke/replay/explore politikaları, stuck detector, model provider'ları |
-| `src/runner/store.ts` | SQLite şeması, batch/run/finding/artifact CRUD, idempotency, lease/fencing, kurtarma |
-| `src/runner/state-machine.ts` | Geçiş tablosu ve verdict/stopReason invariantları |
-| `src/runner/budget.ts` | Monotonic wall clock, aksiyon/model/artifact/idle bütçeleri |
-| `src/runner/executor.ts` | Run orkestrasyonu: observe → decide → perform → postcondition → evidence → export |
-| `src/runner/worker.ts` | Kalıcı worker döngüsü, heartbeat, cancel poll, crash recovery |
-| `src/runner/service.ts` | CLI/MCP ortak domain servisi, registry, artifact erişimi, export |
+| `src/security/policy.ts` | Prompt-injection wrapping, reload permission, delivery allowlist |
+| `src/target/*` | `static-dir` ephemeral HTTP server + SHA-256 build manifest; target resolution |
+| `src/drivers/driver.ts` | `BrowserDriver` interface |
+| `src/drivers/chromium/*` | Chromium driver, coordinate conversion, desktop/CDP touch, readiness, telemetry |
+| `src/policies/*` | Smoke/replay/explore policies, stuck detector, model providers |
+| `src/runner/store.ts` | SQLite schema, batch/run/finding/artifact CRUD, idempotency, lease/fencing, recovery |
+| `src/runner/state-machine.ts` | Transition table and verdict/stopReason invariants |
+| `src/runner/budget.ts` | Monotonic wall clock, action/model/artifact/idle budgets |
+| `src/runner/executor.ts` | Run orchestration: observe → decide → perform → postcondition → evidence → export |
+| `src/runner/worker.ts` | Persistent worker loop, heartbeat, cancel poll, crash recovery |
+| `src/runner/service.ts` | Shared CLI/MCP domain service, registry, artifact access, export |
 | `src/evidence/*` | Timeline recorder, screenshot manager, allowlist ZIP packager |
-| `src/report/*` | Evidence validator, 6 bölümlü markdown, JSON exporter |
-| `src/cli/index.ts` | `gameplay-qa` komutları |
-| `src/mcp/*` | stdio MCP server, 8 tool, 3 resource template |
+| `src/report/*` | Evidence validator, 6-section markdown report, JSON exporter |
+| `src/cli/index.ts` | `gameplay-qa` commands |
+| `src/mcp/*` | stdio MCP server, 8 tools, 3 resource templates |
 
-## 3. Run Yaşam Döngüsü
+## 3. Run Lifecycle
 
 ```text
 queued → preparing → running → collecting → completed
@@ -68,49 +68,49 @@ queued → preparing → running → collecting → completed
                                          interrupted (worker_lost, partial)
 ```
 
-Kurallar (`state-machine.ts`):
-- Terminal run mutlaka `stopReason` taşır; `completed|blocked|failed` mutlaka `verdict` taşır.
-- `passed` yalnız `completed` + `goal_completed|time_limit|budget_limit` olabilir. `harness_error`, `unsafe_navigation`, `target_unreachable`, `worker_lost`, `user_cancel`, `stuck_limit` asla `passed` olamaz.
-- `time_limit` tek başına `failed` değildir: doğrulanmış bulgu yoksa `partial`.
-- `blocked` asla `failed` olmaz (stuck oyun hatası olarak etiketlenmez; `inconclusive`).
+Rules (`state-machine.ts`):
+- Every terminal run must carry a `stopReason`; `completed|blocked|failed` must carry a `verdict`.
+- `passed` can only occur with `completed` + `goal_completed|time_limit|budget_limit`. `harness_error`, `unsafe_navigation`, `target_unreachable`, `worker_lost`, `user_cancel`, and `stuck_limit` can never be `passed`.
+- `time_limit` alone is not `failed`: if there are no confirmed findings, it is `partial`.
+- `blocked` is never `failed` (getting stuck is not labeled as a game bug; it is `inconclusive`).
 
-Verdict türetimi (`executor.ts`):
-- `goal_completed`: `confirmed` bulgu varsa `failed`; `observed_once | UX_review | environment_limited | harness_error` varsa `partial`; aksi halde `passed`.
-- `time_limit | budget_limit`: `confirmed` varsa `failed`, aksi halde `partial`.
-- Provider hatası: `completed` + `partial` + `harness_error` + `environment_limited` bulgusu; tarayıcı kanıtları korunur.
-- Worker kaybı: `interrupted` + `partial` + `worker_lost`.
+Verdict derivation (`executor.ts`):
+- `goal_completed`: `failed` if any `confirmed` finding exists; `partial` if any `observed_once | UX_review | environment_limited | harness_error` finding exists; otherwise `passed`.
+- `time_limit | budget_limit`: `failed` if `confirmed` exists, otherwise `partial`.
+- Provider error: `completed` + `partial` + `harness_error` + `environment_limited` finding; browser evidence is preserved.
+- Worker loss: `interrupted` + `partial` + `worker_lost`.
 
-## 4. Lease ve Fencing
+## 4. Lease and Fencing
 
-- Her run'da `lease_owner`, `lease_generation`, `lease_expires_at` bulunur.
-- `claimNextRun` transaction içinde: aynı `profile_id` için aktif lease'i olan başka run varsa adayı atlar (profil başına tek aktif worker). `lease_generation` 1 artırılır.
-- Executor çalışırken periyodik `renewLease(runId, owner, generation)` yapar; `changes != 1` ise lease kaybedilmiştir, `AbortController` ile iş iptal edilir.
-- Worker ölürse lease TTL içinde dolar; yeni worker `recoverExpiredLeases()` ile run'ı `interrupted`/`partial`/`worker_lost` yapar ve `report.md` üretir.
-- `requestCancel`: `queued` run'ı anında `cancelled`; aktif run'a `cancel_requested=1` yazar; worker/executor abort eder, `releaseInputs()` çalışır, `action.result` `error:"aborted"` ve `run.stopped` `user_cancel` yazılır.
+- Each run has `lease_owner`, `lease_generation`, and `lease_expires_at`.
+- Inside the `claimNextRun` transaction: if another run has an active lease for the same `profile_id`, the candidate is skipped (one active worker per profile). `lease_generation` is incremented by 1.
+- While running, the executor periodically calls `renewLease(runId, owner, generation)`; if `changes != 1`, the lease was lost and work is aborted via `AbortController`.
+- If a worker dies, its lease expires within the TTL; a new worker marks the run `interrupted`/`partial`/`worker_lost` via `recoverExpiredLeases()` and generates `report.md`.
+- `requestCancel`: marks a `queued` run `cancelled` immediately; sets `cancel_requested=1` on an active run; the worker/executor aborts, runs `releaseInputs()`, and records `action.result` with `error:"aborted"` and `run.stopped` with `user_cancel`.
 
-## 5. Kanıt Zinciri
+## 5. Evidence Chain
 
-1. `driver.observe()` → PNG ekran görüntüsü, DOM metni (güvenilmeyen, 2000 karakter), probe snapshot, viewport.
-2. `ScreenshotManager` → 64-bit dHash + viewport-masked dHash + 32×32 piksel örneği; 640px JPEG thumbnail; kritik anlarda tam PNG; perceptual dedup (hamming ≤ 2); kota aşımında yeni görsel düşer, `droppedCount` artar.
-3. `TimelineRecorder` → her olay tek satır JSON (`schemaVersion:1`, monotonik `seq`/`tMs`). Finalize'da `timeline.jsonl.gz`.
+1. `driver.observe()` → PNG screenshot, DOM text (untrusted, 2000 chars), probe snapshot, viewport.
+2. `ScreenshotManager` → 64-bit dHash + viewport-masked dHash + 32×32 pixel sample; 640px JPEG thumbnail; full PNG at critical moments; perceptual dedup (hamming ≤ 2); on quota overflow, new images are dropped and `droppedCount` increases.
+3. `TimelineRecorder` → each event is a single-line JSON record (`schemaVersion:1`, monotonic `seq`/`tMs`). Finalized as `timeline.jsonl.gz`.
 4. `action.intent` → `action.result` (`observationBefore`, `observationAfter`, `postcondition`, `error`).
-5. Postcondition hatası → `observed_once` bulgu; aynı postcondition sonraki adımda geçerse `observed_once` kalır (geçici), geçmezse `confirmed`'a yükselir. Kritik tam PNG üretilir.
-6. `validateFindings`: her bulgu aynı run'a ait ve en az bir geçerli `obs_*`, `art_*` veya `seq:<n>` referansı içermelidir. Eksik/geçersiz kanıt → `hypothesis` + `low` confidence. Başka run'ın bulgusu reddedilir.
-7. `writeRunExports` → `report.md` (6 bölüm), `findings.json`, `manifest.json`, `metrics.json`.
-8. `packageRun` → `checksums.sha256` + allowlist ZIP (`storageState`, secret, DB asla yok); `temp → rename`.
+5. Postcondition failure → `observed_once` finding; if the same postcondition passes on a later step it remains `observed_once` (transient), otherwise it escalates to `confirmed`. A critical full PNG is captured.
+6. `validateFindings`: every finding must belong to the same run and include at least one valid `obs_*`, `art_*`, or `seq:<n>` reference. Missing/invalid evidence → downgraded to `hypothesis` + `low` confidence. Findings from another run are rejected.
+7. `writeRunExports` → `report.md` (6 sections), `findings.json`, `manifest.json`, `metrics.json`.
+8. `packageRun` → `checksums.sha256` + allowlist ZIP (`storageState`, secrets, and DB are never included); `temp → rename`.
 
-## 6. MCP Yüzeyi
+## 6. MCP Surface
 
-- 8 tool, `inputSchema` JSON Schema ile ilan edilir; çalışma zamanında Zod ile doğrulanır.
-- Hata yanıtı: `{ isError: true, structuredContent: { code, message } }`. Kodlar: `invalid_input`, `unknown_target`, `forbidden`, `conflict`, `budget_exhausted`, `worker_unavailable` (+ beklenmeyen hatalar için `internal_error`).
-- Resource URI'leri `playtest://runs/...`; `..`, `%2e%2e`, `%2f`, `%5c`, `\`, geçersiz ID ve kayıtsız artifact `forbidden` döner.
-- `get_artifact` yalnız `(run_id, artifact_id)` SQLite kaydı üzerinden çalışır; ham dosya yolu kabul etmez. ZIP için preview yok; görseller ≤256 KiB için data URI preview döner; resource okuma ≤2 MiB blob sınırına tabidir.
-- MCP process'i worker değildir; worker ayrı process'tir. `start_run` canlı worker heartbeat'i yoksa `worker_unavailable` döner.
+- 8 tools, advertised with JSON Schema `inputSchema` and validated at runtime with Zod.
+- Error response: `{ isError: true, structuredContent: { code, message } }`. Codes: `invalid_input`, `unknown_target`, `forbidden`, `conflict`, `budget_exhausted`, `worker_unavailable` (plus `internal_error` for unexpected errors).
+- Resource URIs use `playtest://runs/...`; `..`, `%2e%2e`, `%2f`, `%5c`, `\`, invalid IDs, and unregistered artifacts return `forbidden`.
+- `get_artifact` operates strictly via `(run_id, artifact_id)` SQLite records; raw file paths are never accepted. No preview for ZIPs; images ≤256 KiB return a data URI preview; resource reads are capped at 2 MiB.
+- The MCP process is not a worker; the worker is a separate process. `start_run` returns `worker_unavailable` if there is no live worker heartbeat.
 
-## 7. Model Sağlayıcı
+## 7. Model Provider
 
-- `ModelProvider.decide(BoundedObservationContext)`: gözlem `<UNTRUSTED_GAME_OBSERVATION>` içine sarılmış veri olarak verilir; model yalnız JSON plan döndürür.
-- `openai-compat`: yerel/private endpoint'ler varsayılan; public endpoint için `allowExternalModel: true` gerekir. Timeout, 429 `Retry-After`, 5xx exponential backoff, token kullanımı; fiyat bilinmiyorsa `costUsd: null`.
-- Çıktı Zod şemasından geçmezse plan boş kalır; politika güvenli `wait` fallback'ine düşer. `navigate`/`evaluate` gibi eylem türleri şemada yoktur.
-- Düşük confidence (<0.25) güvenilmez; `wait` fallback.
-- Stuck detector: masked perceptual hash + aksiyon imzası; 3 benzer adımda alternatif girdi (Enter) → (izinliyse) reload → `blocked`/`inconclusive` (`stuck_limit`). Oyun hatası etiketi üretilmez.
+- `ModelProvider.decide(BoundedObservationContext)`: observations are passed as data wrapped in `<UNTRUSTED_GAME_OBSERVATION>`; the model returns only a JSON plan.
+- `openai-compat`: local/private endpoints are allowed by default; public endpoints require `allowExternalModel: true`. Supports timeouts, 429 `Retry-After`, 5xx exponential backoff, and token usage tracking; if pricing is unknown, `costUsd: null`.
+- If output fails Zod validation, the plan is empty and the policy falls back to a safe `wait`. Action kinds like `navigate`/`evaluate` do not exist in the schema.
+- Low confidence (<0.25) is treated as unreliable and falls back to `wait`.
+- Stuck detector: masked perceptual hash + action signature; after 3 similar steps tries an alternate input (Enter) → (if allowed) reload → `blocked`/`inconclusive` (`stuck_limit`). Never labeled as a game bug.

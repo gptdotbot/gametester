@@ -209,7 +209,7 @@ body {
   }
 }
 
-/* ?bug=hidden-spotlight — hedef görünmez ve ekran dışına itilir. */
+/* ?bug=hidden-spotlight — target is hidden and pushed offscreen. */
 .spotlight-hidden {
   position: absolute !important;
   left: -9999px !important;
@@ -238,7 +238,7 @@ body {
   user-select: text;
 }
 
-/* ?bug=clip — düğme 360×640 viewport'ta kırpılır/taşar. */
+/* ?bug=clip — button clips/overflows on a 360×640 viewport. */
 body.bug-clip #start-btn {
   width: auto;
   min-width: 430px;
@@ -254,7 +254,7 @@ body.bug-clip #start-btn {
   font-size: 0.78rem;
 }
 
-/* 360×640 gibi kısa ekranlarda dikey sıkışmayı azalt. */
+/* Reduce vertical crowding on short screens such as 360×640. */
 @media (max-height: 680px) {
   .app {
     padding-top: 12px;

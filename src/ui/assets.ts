@@ -1,5 +1,5 @@
 export const UI_HTML = `<!doctype html>
-<html lang="tr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,34 +12,34 @@ export const UI_HTML = `<!doctype html>
     <span class="mark" aria-hidden="true"></span>
     <div>
       <h1>Gameplay QA</h1>
-      <p class="sub">Yerel test konsolu · yalnız 127.0.0.1</p>
+      <p class="sub">Local test console · 127.0.0.1 only</p>
     </div>
   </div>
-  <div id="worker" class="badge">worker kontrol ediliyor</div>
+  <div id="worker" class="badge">checking worker</div>
 </header>
 <main class="layout">
   <aside class="panel sidebar">
     <section>
-      <h2>Yeni run</h2>
+      <h2>New run</h2>
       <form id="run-form" autocomplete="off">
-        <label>Proje<select id="project" required></select></label>
-        <label>Senaryo<select id="scenario" required></select></label>
+        <label>Project<select id="project" required></select></label>
+        <label>Scenario<select id="scenario" required></select></label>
         <div class="row">
-          <label>Profil<select id="profile"></select></label>
+          <label>Profile<select id="profile"></select></label>
           <label>Preset<select id="preset"></select></label>
         </div>
-        <label>Idempotency key<input id="idem" maxlength="128" placeholder="opsiyonel"></label>
-        <button type="submit" class="primary">Run başlat</button>
+        <label>Idempotency key<input id="idem" maxlength="128" placeholder="optional"></label>
+        <button type="submit" class="primary">Start run</button>
       </form>
       <p id="form-msg" class="msg" role="status"></p>
     </section>
     <section class="runs-section">
-      <h2>Runlar <span id="run-count" class="count"></span></h2>
+      <h2>Runs <span id="run-count" class="count"></span></h2>
       <ul id="runs" class="runs"></ul>
     </section>
   </aside>
   <section class="panel main" id="detail">
-    <p class="empty">Bir run seçin veya yeni run başlatın.</p>
+    <p class="empty">Select a run or start a new run.</p>
   </section>
 </main>
 <script src="/app.js"></script>
@@ -208,15 +208,15 @@ export const UI_JS = `(function () {
     api('/api/health').then(function (h) {
       var badge = byId('worker');
       if (h.workerAvailable) {
-        badge.textContent = 'worker canlı';
+        badge.textContent = 'worker live';
         badge.className = 'badge live';
       } else {
-        badge.textContent = 'worker yok — runlar kuyrukta bekler';
+        badge.textContent = 'no worker — runs stay queued';
         badge.className = 'badge off';
       }
     }).catch(function () {
       var badge = byId('worker');
-      badge.textContent = 'sunucu hatası';
+      badge.textContent = 'server error';
       badge.className = 'badge off';
     });
   }
@@ -233,7 +233,7 @@ export const UI_JS = `(function () {
     list.textContent = '';
     byId('run-count').textContent = state.runs.length ? '(' + state.runs.length + ')' : '';
     if (!state.runs.length) {
-      list.appendChild(el('li', 'empty', 'Henüz run yok.'));
+      list.appendChild(el('li', 'empty', 'No runs yet.'));
       return;
     }
     state.runs.forEach(function (run) {
@@ -304,7 +304,7 @@ export const UI_JS = `(function () {
     renderRuns();
     var detail = byId('detail');
     detail.textContent = '';
-    detail.appendChild(el('p', 'empty', 'Yükleniyor…'));
+    detail.appendChild(el('p', 'empty', 'Loading…'));
     loadDetail(runId, true);
     loadFindings(runId);
     connectEvents(runId);
@@ -362,10 +362,10 @@ export const UI_JS = `(function () {
 
     var grid = el('div', 'grid-2');
     var findingsBlock = el('div', 'block');
-    findingsBlock.appendChild(el('h2', '', 'Bulgular'));
+    findingsBlock.appendChild(el('h2', '', 'Findings'));
     var flist = el('ul', 'findings');
     flist.id = 'findings';
-    flist.appendChild(el('li', 'empty', 'Bulgular yükleniyor…'));
+    flist.appendChild(el('li', 'empty', 'Loading findings…'));
     findingsBlock.appendChild(flist);
     grid.appendChild(findingsBlock);
 
@@ -379,7 +379,7 @@ export const UI_JS = `(function () {
 
     var artifactsBlock = el('div', 'block');
     artifactsBlock.style.marginTop = '16px';
-    artifactsBlock.appendChild(el('h2', '', 'Kanıtlar'));
+    artifactsBlock.appendChild(el('h2', '', 'Artifacts'));
     var alist = el('ul', 'artifacts');
     alist.id = 'artifacts';
     artifactsBlock.appendChild(alist);
@@ -401,7 +401,7 @@ export const UI_JS = `(function () {
 
     actions.textContent = '';
     if (!isTerminal(run.state)) {
-      var cancel = el('button', 'danger', 'İptal et');
+      var cancel = el('button', 'danger', 'Cancel');
       cancel.type = 'button';
       cancel.addEventListener('click', function () {
         cancel.disabled = true;
@@ -414,17 +414,17 @@ export const UI_JS = `(function () {
       });
       actions.appendChild(cancel);
     }
-    var archive = el('a', '', 'ZIP indir');
+    var archive = el('a', '', 'Download ZIP');
     archive.href = '/api/runs/' + encodeURIComponent(run.runId) + '/archive';
     actions.appendChild(archive);
 
     stats.textContent = '';
-    stats.appendChild(statCard('Durum', run.state));
-    stats.appendChild(statCard('Süre', fmtMs(run.elapsedWallMs)));
-    stats.appendChild(statCard('Aksiyon', run.actionsCount));
-    stats.appendChild(statCard('Model çağrısı', run.modelCallsCount));
-    stats.appendChild(statCard('Kanıt', fmtBytes(run.artifactBytes)));
-    stats.appendChild(statCard('Bulgu', data.findingsCount));
+    stats.appendChild(statCard('State', run.state));
+    stats.appendChild(statCard('Duration', fmtMs(run.elapsedWallMs)));
+    stats.appendChild(statCard('Actions', run.actionsCount));
+    stats.appendChild(statCard('Model calls', run.modelCallsCount));
+    stats.appendChild(statCard('Artifacts', fmtBytes(run.artifactBytes)));
+    stats.appendChild(statCard('Findings', data.findingsCount));
   }
 
   function renderArtifacts(data) {
@@ -433,7 +433,7 @@ export const UI_JS = `(function () {
     list.textContent = '';
     var artifacts = data.artifacts || [];
     if (!artifacts.length) {
-      var empty = el('li', 'empty', 'Henüz kanıt yok.');
+      var empty = el('li', 'empty', 'No artifacts yet.');
       list.appendChild(empty);
       return;
     }
@@ -464,7 +464,7 @@ export const UI_JS = `(function () {
       list.textContent = '';
       var findings = data.findings || [];
       if (!findings.length) {
-        list.appendChild(el('li', 'empty', 'Bulgu yok.'));
+        list.appendChild(el('li', 'empty', 'No findings.'));
         return;
       }
       findings.forEach(function (f) {
@@ -552,14 +552,14 @@ export const UI_JS = `(function () {
     if (byId('preset').value) body.presetId = byId('preset').value;
     var idem = byId('idem').value.trim();
     if (idem) body.idempotencyKey = idem;
-    setMsg('Run kuyruğa alınıyor…', false);
+    setMsg('Queueing run…', false);
     api('/api/runs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     }).then(function (data) {
       byId('idem').value = '';
-      setMsg(data.created ? 'Run oluşturuldu: ' + data.run.runId : 'Mevcut run döndü: ' + data.run.runId, false);
+      setMsg(data.created ? 'Run created: ' + data.run.runId : 'Existing run returned: ' + data.run.runId, false);
       loadRuns();
       selectRun(data.run.runId);
     }).catch(function (err) {

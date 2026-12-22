@@ -461,7 +461,7 @@ export class PlaytestService {
     }
     const findings = this.store.listFindings(runId, { limit: 50 }).findings;
     if (!manifest) {
-      const md = `# AI Game Playtest Raporu — ${run.runId}\n\n## 1. Durum / Build / Profil\n\n- Durum: ${run.state} | Verdict: ${run.verdict ?? "null"} | StopReason: ${run.stopReason ?? "null"}\n- Hata: ${run.errorMessage ?? "-"}\n\n## 2. Kapsam\n\nManifest kaydı bulunamadı; ayrıntılı rapor üretilemedi.\n`;
+      const md = `# AI Game Playtest Report — ${run.runId}\n\n## 1. Status / Build / Profile\n\n- State: ${run.state} | Verdict: ${run.verdict ?? "null"} | StopReason: ${run.stopReason ?? "null"}\n- Error: ${run.errorMessage ?? "-"}\n\n## 2. Scope\n\nManifest record not found; detailed report could not be generated.\n`;
       writeFileAtomic(reportPath, md);
       return md;
     }

@@ -4,12 +4,12 @@
     {
       "description": "Start button opens level 1",
       "action": { "kind": "tap", "at": { "x": 0.5, "y": 0.3653 } },
-      "postcondition": { "type": "textVisible", "text": "Seviye 1" }
+      "postcondition": { "type": "textVisible", "text": "Level 1" }
     },
     {
       "description": "Next button opens level 2",
       "action": { "kind": "tap", "at": { "x": 0.5, "y": 0.411 } },
-      "postcondition": { "type": "textVisible", "text": "Seviye 2" }
+      "postcondition": { "type": "textVisible", "text": "Level 2" }
     },
     {
       "description": "Level 2 probe reached",

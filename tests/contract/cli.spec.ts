@@ -106,8 +106,8 @@ describe("CLI contract", () => {
 
       const report = await runCli(["--data-dir", dir, "report", runId]);
       expect(report.code).toBe(0);
-      expect(report.stdout).toContain("## 1. Durum / Build / Profil");
-      expect(report.stdout).toContain("## 6. Sınırlar");
+      expect(report.stdout).toContain("## 1. Status / Build / Profile");
+      expect(report.stdout).toContain("## 6. Limitations");
 
       const out = path.join(dir, "qa-result.zip");
       const exported = await runCli(["--data-dir", dir, "export", runId, "--output", out]);
