@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "description": "WebGL context must survive past the simulated loss window",
+      "action": { "kind": "wait", "durationMs": 1900 },
+      "postcondition": { "type": "probe", "path": "contextLost", "op": "eq", "value": false }
+    }
+  ]
+}

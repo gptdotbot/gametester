@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "description": "Start button must fit the 360px viewport without horizontal overflow",
+      "action": { "kind": "wait", "durationMs": 100 },
+      "postcondition": { "type": "noHorizontalOverflow", "selector": "#start-btn" }
+    },
+    {
+      "description": "Start button still opens level 1",
+      "action": { "kind": "tap", "at": { "x": 0.5, "y": 0.3355 } },
+      "postcondition": { "type": "textVisible", "text": "Seviye 1" }
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "description": "Move right to collect the first target",
+      "action": { "kind": "press", "key": "ArrowRight", "durationMs": 700 },
+      "postcondition": { "type": "probe", "path": "score", "op": "gte", "value": 10 }
+    },
+    {
+      "description": "High score is persisted to localStorage",
+      "action": { "kind": "wait", "durationMs": 100 },
+      "postcondition": { "type": "storageEquals", "key": "keyboard-arcade-highscore", "value": "10" }
+    },
+    {
+      "description": "Pause with P",
+      "action": { "kind": "press", "key": "KeyP", "durationMs": 80 },
+      "postcondition": { "type": "probe", "path": "paused", "op": "eq", "value": true }
+    },
+    {
+      "description": "Resume with P",
+      "action": { "kind": "press", "key": "KeyP", "durationMs": 80 },
+      "postcondition": { "type": "probe", "path": "paused", "op": "eq", "value": false }
+    },
+    {
+      "description": "Restart with R resets score but keeps high score",
+      "action": { "kind": "press", "key": "KeyR", "durationMs": 80 },
+      "postcondition": { "type": "probe", "path": "score", "op": "eq", "value": 0 }
+    }
+  ]
+}

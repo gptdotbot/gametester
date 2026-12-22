@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Klavye Arena — QA Fixture</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main class="app" aria-label="Klavye Arena">
+      <header class="hero">
+        <p class="eyebrow">AI Game Playtest · QA Fixture</p>
+        <h1>Klavye Arena</h1>
+        <p class="lead">Ok tuşları veya WASD ile oyna. P / Esc duraklat, R baştan başlat.</p>
+      </header>
+
+      <section class="stage-wrap">
+        <div class="stage">
+          <canvas id="arcade-canvas" width="960" height="600" aria-label="Oyun alanı"></canvas>
+          <div id="pause-overlay" class="overlay" hidden>
+            <p class="overlay-title">Duraklatıldı</p>
+            <p class="overlay-sub">Devam etmek için P veya Esc</p>
+          </div>
+        </div>
+        <div class="hud">
+          <span id="score-label" class="hud-item">Skor: 0</span>
+          <span id="highscore-label" class="hud-item">En Yüksek: 0</span>
+        </div>
+        <div class="controls" aria-label="Kontroller">
+          <span><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> / <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>
+          <span><kbd>P</kbd> veya <kbd>Esc</kbd> duraklat</span>
+          <span><kbd>R</kbd> yeniden başlat</span>
+        </div>
+      </section>
+
+      <footer class="footer">Apache-2.0 · Yerel test oyunu, harici bağlantı yok.</footer>
+    </main>
+    <script src="game.js"></script>
+  </body>
+</html>

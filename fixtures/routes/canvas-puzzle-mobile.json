@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "description": "Drag red piece into its target cell (mobile touch)",
+      "action": { "kind": "drag", "from": { "x": 0.256, "y": 0.2242 }, "to": { "x": 0.7439, "y": 0.4497 }, "durationMs": 350 },
+      "postcondition": { "type": "pixelChanged", "minRatio": 0.001 }
+    },
+    {
+      "description": "Drag blue piece into its target cell (mobile touch)",
+      "action": { "kind": "drag", "from": { "x": 0.7439, "y": 0.2242 }, "to": { "x": 0.256, "y": 0.4497 }, "durationMs": 350 },
+      "postcondition": { "type": "probe", "path": "solved", "op": "eq", "value": true }
+    },
+    {
+      "description": "Next Level opens level 2",
+      "action": { "kind": "tap", "at": { "x": 0.5, "y": 0.6253 } },
+      "postcondition": { "type": "probe", "path": "screen", "op": "eq", "value": "level2" }
+    },
+    {
+      "description": "Drag piece through the correct door on the right edge",
+      "action": { "kind": "drag", "from": { "x": 0.3902, "y": 0.3369 }, "to": { "x": 0.8019, "y": 0.2714 }, "durationMs": 350 },
+      "postcondition": { "type": "probe", "path": "screen", "op": "eq", "value": "complete" }
+    }
+  ]
+}

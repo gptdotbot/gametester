@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "description": "WebGL2 scene renders frames",
+      "action": { "kind": "wait", "durationMs": 400 },
+      "postcondition": { "type": "probe", "path": "frames", "op": "gte", "value": 5 }
+    },
+    {
+      "description": "Drag rotates the camera",
+      "action": { "kind": "drag", "from": { "x": 0.5, "y": 0.4129 }, "to": { "x": 0.5891, "y": 0.4129 }, "durationMs": 300 },
+      "postcondition": { "type": "probe", "path": "webgl", "op": "eq", "value": true }
+    },
+    {
+      "description": "WebGL context remains alive",
+      "action": { "kind": "wait", "durationMs": 1800 },
+      "postcondition": { "type": "probe", "path": "contextLost", "op": "eq", "value": false }
+    }
+  ]
+}

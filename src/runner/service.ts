@@ -1,0 +1,593 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import YAML from "yaml";
+import {
+  BUILTIN_PRESETS,
+  BUILTIN_PROFILES,
+  IdSchema,
+  formatManifestForRegistry,
+  validateManifestFiles,
+  validateManifestObject,
+  type Manifest,
+  type ParsedManifest,
+  type Preset,
+  type Profile,
+} from "../contracts/manifest.js";
+import {
+  ConflictError,
+  ForbiddenError,
+  InvalidInputError,
+  UnknownTargetError,
+  WorkerUnavailableError,
+} from "../contracts/errors.js";
+import type { Finding } from "../contracts/finding.js";
+import type { Run } from "../contracts/run.js";
+import { isTerminalState } from "../contracts/run.js";
+import { packageRun } from "../evidence/packager.js";
+import { readTimelineEvents, readTimelineEventsLenient } from "../evidence/recorder.js";
+import type { TimelineEvent } from "../contracts/timeline.js";
+import { sha256Buffer, writeFileAtomic, writeRunExports, TOOL_VERSION } from "../report/exporter.js";
+import type { ReportMetrics } from "../report/markdown.js";
+import {
+  ARTIFACT_ID_PATTERN,
+  RUN_ID_PATTERN,
+  assertValidArtifactId,
+  assertValidRunId,
+  safeRealPath,
+} from "../security/paths.js";
+import { redactUrl } from "../security/redaction.js";
+import { RunStore, RunNotFoundError, type ArtifactRecord } from "./store.js";
+
+export interface ServiceOptions {
+  dataDir?: string;
+  dbPath?: string;
+}
+
+export interface ProjectSummary {
+  projectId: string;
+  name: string;
+  targetCount: number;
+  scenarioCount: number;
+}
+
+export interface StartRunInput {
+  projectId?: string;
+  manifestPath?: string;
+  scenarioId: string;
+  profileId?: string;
+  presetId?: string;
+  idempotencyKey?: string | null;
+}
+
+export interface StartRunResult {
+  run: Run;
+  batchId: string;
+  created: boolean;
+}
+
+export interface ArtifactPreview {
+  type: "text" | "image" | "none";
+  text?: string;
+  dataUri?: string;
+  truncated?: boolean;
+}
+
+export interface ArtifactView {
+  artifactId: string;
+  runId: string;
+  kind: string;
+  relPath: string;
+  mime: string;
+  bytes: number;
+  sha256: string;
+  uri: string;
+  preview: ArtifactPreview;
+}
+
+export interface ExportReportResult {
+  runId: string;
+  reportMarkdown: string;
+  zipPath: string;
+  zipBytes: number;
+  zipSha256: string;
+  artifact: ArtifactRecord;
+}
+
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  const obj = value as Record<string, unknown>;
+  return `{${Object.keys(obj)
+    .sort()
+    .map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`)
+    .join(",")}}`;
+}
+
+export function defaultDataDir(): string {
+  return process.env.GAMEPLAY_QA_DATA_DIR
+    ? path.resolve(process.env.GAMEPLAY_QA_DATA_DIR)
+    : path.resolve(process.cwd(), ".gameplay-qa");
+}
+
+/**
+ * Shared domain service used by both CLI and MCP. Owns the project registry
+ * (validated manifest copies), run queue access, reports, artifacts and ZIP
+ * export. Never executes browser work in-process.
+ */
+export class PlaytestService {
+  readonly dataDir: string;
+  readonly dbPath: string;
+  readonly projectsDir: string;
+  readonly runsDir: string;
+  readonly exportsDir: string;
+  readonly store: RunStore;
+
+  constructor(options: ServiceOptions = {}) {
+    this.dataDir = options.dataDir ?? defaultDataDir();
+    this.dbPath = options.dbPath ?? path.join(this.dataDir, "qa.sqlite");
+    this.projectsDir = path.join(this.dataDir, "projects");
+    this.runsDir = path.join(this.dataDir, "runs");
+    this.exportsDir = path.join(this.dataDir, "exports");
+    fs.mkdirSync(this.projectsDir, { recursive: true });
+    fs.mkdirSync(this.runsDir, { recursive: true });
+    fs.mkdirSync(this.exportsDir, { recursive: true });
+    this.store = new RunStore(this.dbPath);
+  }
+
+  close(): void {
+    this.store.close();
+  }
+
+  runDir(runId: string): string {
+    assertValidRunId(runId);
+    return path.join(this.runsDir, runId);
+  }
+
+  private registryPath(projectId: string): string {
+    if (!IdSchema.safeParse(projectId).success) {
+      throw new InvalidInputError(`Invalid projectId: ${projectId}`);
+    }
+    return path.join(this.projectsDir, `${projectId}.yaml`);
+  }
+
+  registerProject(manifestPath: string): { projectId: string; name: string; path: string; parsed: ParsedManifest } {
+    const absPath = path.resolve(manifestPath);
+    if (!fs.existsSync(absPath)) throw new InvalidInputError(`Manifest not found: ${absPath}`);
+    const text = fs.readFileSync(absPath, "utf-8");
+    let raw: unknown;
+    try {
+      raw = YAML.parse(text);
+    } catch (e) {
+      throw new InvalidInputError(`Manifest YAML parse error: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    const parsed = validateManifestObject(raw);
+    const baseDir = path.dirname(absPath);
+    const fileIssues = validateManifestFiles(parsed.manifest, baseDir);
+    if (fileIssues.length > 0) {
+      throw new InvalidInputError(
+        `Manifest file validation failed: ${fileIssues.map((i) => `${i.path}: ${i.message}`).join("; ")}`,
+      );
+    }
+    const registryManifest = formatManifestForRegistry(parsed.manifest, baseDir);
+    const regPath = this.registryPath(registryManifest.projectId);
+    writeFileAtomic(regPath, YAML.stringify(registryManifest));
+    return { projectId: registryManifest.projectId, name: registryManifest.name, path: regPath, parsed };
+  }
+
+  listProjects(): ProjectSummary[] {
+    const out: ProjectSummary[] = [];
+    for (const file of fs.readdirSync(this.projectsDir)) {
+      if (!file.endsWith(".yaml") && !file.endsWith(".yml")) continue;
+      try {
+        const text = fs.readFileSync(path.join(this.projectsDir, file), "utf-8");
+        const parsed = validateManifestObject(YAML.parse(text));
+        out.push({
+          projectId: parsed.manifest.projectId,
+          name: parsed.manifest.name,
+          targetCount: parsed.manifest.targets.length,
+          scenarioCount: parsed.manifest.scenarios.length,
+        });
+      } catch {
+        /* skip invalid registry entries */
+      }
+    }
+    out.sort((a, b) => a.projectId.localeCompare(b.projectId));
+    return out;
+  }
+
+  loadProject(projectId: string): { parsed: ParsedManifest; manifestPath: string; baseDir: string } {
+    const manifestPath = this.registryPath(projectId);
+    if (!fs.existsSync(manifestPath)) {
+      throw new UnknownTargetError(`Unknown project: ${projectId}`);
+    }
+    const text = fs.readFileSync(manifestPath, "utf-8");
+    const parsed = validateManifestObject(YAML.parse(text));
+    return { parsed, manifestPath, baseDir: this.projectsDir };
+  }
+
+  describeProject(projectId: string): Record<string, unknown> {
+    const { parsed } = this.loadProject(projectId);
+    const { manifest, profiles, presets } = parsed;
+    const sanitizeTarget = (t: Manifest["targets"][number]) => {
+      if (t.type === "static-dir") return { ...t, dir: path.basename(t.dir) };
+      return { ...t, url: redactUrl(t.url), allowedOrigins: t.type === "https-url" ? t.allowedOrigins : undefined };
+    };
+    return {
+      projectId: manifest.projectId,
+      name: manifest.name,
+      targets: manifest.targets.map(sanitizeTarget),
+      scenarios: manifest.scenarios.map((s) => ({
+        id: s.id,
+        targetId: s.targetId,
+        mode: s.mode,
+        profile: s.profile,
+        preset: s.preset,
+        goal: s.goal ?? null,
+        allowReload: s.allowReload,
+      })),
+      profiles: [...profiles.values()],
+      presets: [...presets.values()],
+      model: manifest.model ? { provider: manifest.model.provider, model: manifest.model.model ?? null, allowExternalModel: manifest.model.allowExternalModel } : null,
+    };
+  }
+
+  private resolveManifestForStart(input: StartRunInput): { parsed: ParsedManifest; baseDir: string; manifestPath: string } {
+    if (input.manifestPath) {
+      const reg = this.registerProject(input.manifestPath);
+      const loaded = this.loadProject(reg.projectId);
+      return loaded;
+    }
+    if (input.projectId) return this.loadProject(input.projectId);
+    throw new InvalidInputError("Either projectId or manifestPath is required");
+  }
+
+  startRun(input: StartRunInput, opts: { requireLiveWorker?: boolean } = {}): StartRunResult {
+    if (opts.requireLiveWorker && !this.store.hasLiveWorker()) {
+      throw new WorkerUnavailableError();
+    }
+    const { parsed, baseDir, manifestPath } = this.resolveManifestForStart(input);
+    const manifest = parsed.manifest;
+    const scenario = parsed.scenarios.get(input.scenarioId);
+    if (!scenario) throw new UnknownTargetError(`Unknown scenario: ${input.scenarioId}`);
+    const target = parsed.targets.get(scenario.targetId);
+    if (!target) throw new UnknownTargetError(`Unknown target: ${scenario.targetId}`);
+    const profileId = input.profileId ?? scenario.profile;
+    const presetId = input.presetId ?? scenario.preset;
+    const profile = parsed.profiles.get(profileId);
+    if (!profile) throw new InvalidInputError(`Unknown profile: ${profileId}`);
+    const preset = parsed.presets.get(presetId);
+    if (!preset) throw new InvalidInputError(`Unknown preset: ${presetId}`);
+    if (scenario.mode === "explore" && preset.maxModelCalls < 1) {
+      throw new InvalidInputError("Explore scenario requires preset.maxModelCalls >= 1");
+    }
+    if (input.idempotencyKey !== undefined && input.idempotencyKey !== null) {
+      if (typeof input.idempotencyKey !== "string" || input.idempotencyKey.length === 0 || input.idempotencyKey.length > 128) {
+        throw new InvalidInputError("Invalid idempotencyKey");
+      }
+    }
+
+    const payload = {
+      projectId: manifest.projectId,
+      targetId: target.id,
+      scenarioId: scenario.id,
+      presetId,
+      profileId,
+      mode: scenario.mode,
+      scenario: {
+        goal: scenario.goal ?? null,
+        allowReload: scenario.allowReload,
+        route: scenario.route ?? null,
+        steps: scenario.steps ?? null,
+        seed: scenario.seed ?? null,
+      },
+      manifestPath,
+      manifestHash: sha256Buffer(stableStringify(manifest)),
+    };
+    const payloadHash = sha256Buffer(stableStringify(payload));
+
+    const { batch, run, created } = this.store.createBatchAndRun({
+      projectId: manifest.projectId,
+      targetId: target.id,
+      scenarioId: scenario.id,
+      presetId,
+      profileId,
+      mode: scenario.mode,
+      idempotencyKey: input.idempotencyKey ?? null,
+      payloadHash,
+    });
+    return { run, batchId: batch.batchId, created };
+  }
+
+  getRun(runId: string): Run {
+    if (!RUN_ID_PATTERN.test(runId)) throw new InvalidInputError(`Invalid run id: ${runId}`);
+    const run = this.store.getRun(runId);
+    if (!run) throw new RunNotFoundError(runId);
+    return run;
+  }
+
+  listFindings(runId: string, options: { limit?: number; cursor?: string | null } = {}): {
+    findings: Finding[];
+    nextCursor: string | null;
+  } {
+    this.getRun(runId);
+    return this.store.listFindings(runId, options);
+  }
+
+  cancelRun(runId: string): { run: Run; alreadyTerminal: boolean } {
+    this.getRun(runId);
+    return this.store.requestCancel(runId);
+  }
+
+  private readArtifactFile(runId: string, artifact: ArtifactRecord): { abs: string; buffer: Buffer } {
+    const dir = this.runDir(runId);
+    const abs = safeRealPath(dir, artifact.relPath);
+    const buffer = fs.readFileSync(abs);
+    return { abs, buffer };
+  }
+
+  /** Resolve a registered artifact to a real file path for streaming (UI/API). */
+  getArtifactFile(runId: string, artifactId: string): { artifact: ArtifactRecord; abs: string; size: number } {
+    this.getRun(runId);
+    if (!ARTIFACT_ID_PATTERN.test(artifactId)) {
+      throw new ForbiddenError(`Invalid or unregistered artifactId: ${artifactId}`);
+    }
+    const artifact = this.store.getArtifact(runId, artifactId);
+    if (!artifact) throw new ForbiddenError(`Artifact not registered for run: ${artifactId}`);
+    const abs = safeRealPath(this.runDir(runId), artifact.relPath);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(abs);
+    } catch {
+      throw new ForbiddenError(`Artifact file missing: ${artifactId}`);
+    }
+    if (!stat.isFile()) throw new ForbiddenError(`Artifact is not a file: ${artifactId}`);
+    return { artifact, abs, size: stat.size };
+  }
+
+  /** Timeline events for a run, optionally only those after `afterSeq`. */
+  getTimeline(runId: string, afterSeq = -1): TimelineEvent[] {
+    this.getRun(runId);
+    const dir = this.runDir(runId);
+    const gzPath = path.join(dir, "timeline.jsonl.gz");
+    const rawPath = path.join(dir, "timeline.jsonl");
+    const events = fs.existsSync(gzPath)
+      ? readTimelineEventsLenient(gzPath)
+      : fs.existsSync(rawPath)
+        ? readTimelineEventsLenient(rawPath)
+        : [];
+    return events.filter((e) => e.seq > afterSeq);
+  }
+
+  getArtifact(runId: string, artifactId: string): ArtifactView {
+    this.getRun(runId);
+    if (!ARTIFACT_ID_PATTERN.test(artifactId)) {
+      throw new ForbiddenError(`Invalid or unregistered artifactId: ${artifactId}`);
+    }
+    const artifact = this.store.getArtifact(runId, artifactId);
+    if (!artifact) throw new ForbiddenError(`Artifact not registered for run: ${artifactId}`);
+    const uri = `playtest://runs/${runId}/artifacts/${artifactId}`;
+    const base: ArtifactView = {
+      artifactId: artifact.artifactId,
+      runId: artifact.runId,
+      kind: artifact.kind,
+      relPath: artifact.relPath,
+      mime: artifact.mime,
+      bytes: artifact.bytes,
+      sha256: artifact.sha256,
+      uri,
+      preview: { type: "none" },
+    };
+    if (artifact.kind === "zip") return base;
+    const { buffer } = this.readArtifactFile(runId, artifact);
+    if (artifact.mime.startsWith("text/") || artifact.mime === "application/json") {
+      const text = buffer.toString("utf-8");
+      const cap = 16384;
+      return {
+        ...base,
+        preview: {
+          type: "text",
+          text: text.length > cap ? text.slice(0, cap) : text,
+          truncated: text.length > cap,
+        },
+      };
+    }
+    if (artifact.mime.startsWith("image/") && buffer.byteLength <= 262144) {
+      return {
+        ...base,
+        preview: {
+          type: "image",
+          dataUri: `data:${artifact.mime};base64,${buffer.toString("base64")}`,
+        },
+      };
+    }
+    return base;
+  }
+
+  readArtifactResource(runId: string, artifactId: string): { uri: string; mimeType: string; text?: string; blobBase64?: string } {
+    this.getRun(runId);
+    if (!ARTIFACT_ID_PATTERN.test(artifactId)) {
+      throw new ForbiddenError(`Invalid or unregistered artifactId: ${artifactId}`);
+    }
+    const artifact = this.store.getArtifact(runId, artifactId);
+    if (!artifact) throw new ForbiddenError(`Artifact not registered for run: ${artifactId}`);
+    const uri = `playtest://runs/${runId}/artifacts/${artifactId}`;
+    const { buffer } = this.readArtifactFile(runId, artifact);
+    const isText = artifact.mime.startsWith("text/") || artifact.mime === "application/json";
+    if (isText) {
+      if (buffer.byteLength > 512 * 1024) {
+        throw new ForbiddenError("Text artifact too large for resource read");
+      }
+      return { uri, mimeType: artifact.mime, text: buffer.toString("utf-8") };
+    }
+    if (buffer.byteLength > 2 * 1024 * 1024) {
+      throw new ForbiddenError("Binary artifact too large for resource read");
+    }
+    return { uri, mimeType: artifact.mime, blobBase64: buffer.toString("base64") };
+  }
+
+  readReportResource(runId: string): { uri: string; mimeType: string; text: string } {
+    this.ensureRunReport(runId);
+    const dir = this.runDir(runId);
+    const abs = safeRealPath(dir, "report.md");
+    return {
+      uri: `playtest://runs/${runId}/report`,
+      mimeType: "text/markdown",
+      text: fs.readFileSync(abs, "utf-8"),
+    };
+  }
+
+  readFindingsResource(runId: string): { uri: string; mimeType: string; text: string } {
+    this.getRun(runId);
+    const findings = this.store.listFindings(runId, { limit: 50 }).findings;
+    return {
+      uri: `playtest://runs/${runId}/findings`,
+      mimeType: "application/json",
+      text: JSON.stringify(findings, null, 2),
+    };
+  }
+
+  /** Regenerate report/exports for a terminal run if missing (e.g. crash recovery). */
+  ensureRunReport(runId: string): string {
+    const run = this.getRun(runId);
+    const dir = this.runDir(runId);
+    const reportPath = path.join(dir, "report.md");
+    if (fs.existsSync(reportPath)) return fs.readFileSync(reportPath, "utf-8");
+    let manifest: Manifest | null = null;
+    try {
+      manifest = this.loadProject(run.projectId).parsed.manifest;
+    } catch {
+      manifest = null;
+    }
+    const findings = this.store.listFindings(runId, { limit: 50 }).findings;
+    if (!manifest) {
+      const md = `# AI Game Playtest Raporu — ${run.runId}\n\n## 1. Durum / Build / Profil\n\n- Durum: ${run.state} | Verdict: ${run.verdict ?? "null"} | StopReason: ${run.stopReason ?? "null"}\n- Hata: ${run.errorMessage ?? "-"}\n\n## 2. Kapsam\n\nManifest kaydı bulunamadı; ayrıntılı rapor üretilemedi.\n`;
+      writeFileAtomic(reportPath, md);
+      return md;
+    }
+    const scenario = manifest.scenarios.find((s) => s.id === run.scenarioId) ?? manifest.scenarios[0]!;
+    const profile: Profile =
+      [...BUILTIN_PROFILES, ...manifest.profiles].find((p) => p.id === run.profileId) ?? BUILTIN_PROFILES[0]!;
+    const preset: Preset =
+      [...BUILTIN_PRESETS, ...manifest.presets].find((p) => p.id === run.presetId) ?? BUILTIN_PRESETS[0]!;
+    const target = manifest.targets.find((t) => t.id === run.targetId);
+    const targetUrl =
+      target && target.type !== "static-dir" ? redactUrl(target.url) : target ? `static-dir:${path.basename(target.dir)}` : "unknown";
+    let timelineEvents: ReturnType<typeof readTimelineEvents> = [];
+    const gzPath = path.join(dir, "timeline.jsonl.gz");
+    const rawPath = path.join(dir, "timeline.jsonl");
+    try {
+      if (fs.existsSync(gzPath)) timelineEvents = readTimelineEvents(gzPath);
+      else if (fs.existsSync(rawPath)) timelineEvents = readTimelineEvents(rawPath);
+    } catch {
+      timelineEvents = [];
+    }
+    const findingsBySeverity = { P0: 0, P1: 0, P2: 0, P3: 0 } as Record<"P0" | "P1" | "P2" | "P3", number>;
+    const findingsByClass: Record<string, number> = {};
+    for (const f of findings) {
+      findingsBySeverity[f.severity]++;
+      findingsByClass[f.class] = (findingsByClass[f.class] ?? 0) + 1;
+    }
+    const metrics: ReportMetrics = {
+      elapsedWallMs: run.elapsedWallMs,
+      actionsCount: run.actionsCount,
+      modelCallsCount: run.modelCallsCount,
+      artifactBytes: run.artifactBytes,
+      observations: timelineEvents.filter((e) => e.type === "observation.captured").length,
+      consoleEvents: timelineEvents.filter((e) => e.type === "console.event").length,
+      consoleErrors: timelineEvents.filter((e) => e.type === "console.event" && e.level === "error").length,
+      pageErrors: timelineEvents.filter((e) => e.type === "page.error").length,
+      networkNon2xx: timelineEvents.filter((e) => e.type === "network.non2xx").length,
+      networkFailed: timelineEvents.filter((e) => e.type === "network.failed").length,
+      networkBlockedByPolicy: timelineEvents.filter((e) => e.type === "network.blocked_by_policy").length,
+      screenshotsSaved: this.store.listArtifacts(runId).filter((a) => a.kind === "thumbnail").length,
+      screenshotsDropped: 0,
+      postconditionChecks: timelineEvents.filter((e) => e.type === "action.result" && e.postcondition).length,
+      postconditionFailures: timelineEvents.filter(
+        (e) => e.type === "action.result" && e.postcondition && !e.postcondition.ok,
+      ).length,
+      findingsBySeverity,
+      findingsByClass,
+      perf: null,
+      modelProvider: null,
+      modelTokens: null,
+      budgetLimits: {
+        maxWallMs: preset.maxWallMs,
+        maxActions: preset.maxActions,
+        maxModelCalls: preset.maxModelCalls,
+        maxArtifactBytes: preset.maxArtifactBytes,
+        maxIdleMs: preset.maxIdleMs,
+      },
+    };
+    const exports = writeRunExports({
+      run,
+      manifest,
+      scenario,
+      profile,
+      preset,
+      findings,
+      metrics,
+      buildDigest: null,
+      targetType: target?.type ?? "unknown",
+      targetUrlRedacted: targetUrl,
+      runDir: dir,
+    });
+    for (const file of exports.files) {
+      this.store.upsertArtifactByRelPath({
+        runId,
+        kind: file.kind,
+        relPath: file.relPath,
+        mime: file.mime,
+        bytes: file.bytes,
+        sha256: file.sha256,
+      });
+    }
+    return exports.reportMarkdown;
+  }
+
+  async exportReport(runId: string, outputPath?: string): Promise<ExportReportResult> {
+    const run = this.getRun(runId);
+    if (!isTerminalState(run.state)) {
+      throw new ConflictError(`Run ${runId} is not terminal (state=${run.state}); wait or cancel before exporting`);
+    }
+    const reportMarkdown = this.ensureRunReport(runId);
+    const dir = this.runDir(runId);
+    const zipPath = path.join(dir, "qa-result.zip");
+    const packaged = await packageRun(dir, zipPath);
+    const artifact = this.store.upsertArtifactByRelPath({
+      runId,
+      kind: "zip",
+      relPath: "qa-result.zip",
+      mime: "application/zip",
+      bytes: packaged.bytes,
+      sha256: packaged.sha256,
+    });
+    let finalZipPath = zipPath;
+    if (outputPath) {
+      const target = path.resolve(outputPath);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      const tmp = `${target}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
+      fs.copyFileSync(zipPath, tmp);
+      fs.renameSync(tmp, target);
+      finalZipPath = target;
+    } else {
+      const defaultOut = path.join(this.exportsDir, `${runId}.zip`);
+      const tmp = `${defaultOut}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
+      fs.copyFileSync(zipPath, tmp);
+      fs.renameSync(tmp, defaultOut);
+      finalZipPath = defaultOut;
+    }
+    return {
+      runId,
+      reportMarkdown,
+      zipPath: finalZipPath,
+      zipBytes: packaged.bytes,
+      zipSha256: packaged.sha256,
+      artifact,
+    };
+  }
+
+  toolVersion(): string {
+    return TOOL_VERSION;
+  }
+}

@@ -1,0 +1,14 @@
+﻿node_modules/
+dist/
+dist-scripts/
+.gameplay-qa/
+.tmp*
+qa-result.zip
+*.log
+PLAN.md
+deliveries/
+.env
+.env.*
+*.zip
+.DS_Store
+Thumbs.db

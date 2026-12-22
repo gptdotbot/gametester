@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "description": "Start button opens level 1 (mobile)",
+      "action": { "kind": "tap", "at": { "x": 0.5, "y": 0.3426 } },
+      "postcondition": { "type": "textVisible", "text": "Seviye 1" }
+    },
+    {
+      "description": "Next button opens level 2 (mobile)",
+      "action": { "kind": "tap", "at": { "x": 0.5, "y": 0.3914 } },
+      "postcondition": { "type": "textVisible", "text": "Seviye 2" }
+    },
+    {
+      "description": "Level 2 probe reached",
+      "action": { "kind": "wait", "durationMs": 100 },
+      "postcondition": { "type": "probe", "path": "level", "op": "eq", "value": 2 }
+    }
+  ]
+}

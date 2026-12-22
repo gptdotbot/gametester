@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>WebGL Kamera Kutusu — QA Fixture</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main class="app" aria-label="WebGL Kamera Kutusu">
+      <header class="hero">
+        <p class="eyebrow">AI Game Playtest · QA Fixture</p>
+        <h1>WebGL Kamera Kutusu</h1>
+        <p class="lead">Dönen küpü sürükleyerek ya da ok tuşlarıyla döndür. Saf WebGL2, harici kütüphane yok.</p>
+      </header>
+
+      <section class="stage-wrap">
+        <div class="stage">
+          <canvas id="gl-canvas" width="460" height="460" aria-label="WebGL2 küp sahnesi"></canvas>
+          <div id="gl-status" class="gl-status" role="alert" hidden></div>
+        </div>
+        <p class="help-line">Fare / dokunmatik sürükleme veya <kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd></p>
+      </section>
+
+      <footer class="footer">Apache-2.0 · Ham WebGL2 shader, harici bağlantı yok.</footer>
+    </main>
+    <script src="game.js"></script>
+  </body>
+</html>

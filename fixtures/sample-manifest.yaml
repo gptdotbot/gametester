@@ -1,0 +1,194 @@
+version: 1
+projectId: fixtures
+name: AI Game Playtest Fixtures
+model:
+  provider: fake
+  allowExternalModel: false
+
+presets:
+  - id: explore
+    maxWallMs: 45000
+    maxActions: 20
+    maxModelCalls: 12
+    maxArtifactBytes: 25000000
+    maxIdleMs: 15000
+    perfSampling: false
+    perfSampleIntervalMs: 1000
+  - id: perf
+    maxWallMs: 60000
+    maxActions: 20
+    maxModelCalls: 0
+    maxArtifactBytes: 25000000
+    maxIdleMs: 15000
+    perfSampling: true
+    perfSampleIntervalMs: 500
+  - id: tiny
+    maxWallMs: 60000
+    maxActions: 20
+    maxModelCalls: 0
+    maxArtifactBytes: 4096
+    maxIdleMs: 15000
+    perfSampling: false
+    perfSampleIntervalMs: 1000
+
+targets:
+  - id: dom-menu
+    type: static-dir
+    dir: ./dom-menu-game
+    entry: index.html
+  - id: dom-menu-clip
+    type: static-dir
+    dir: ./dom-menu-game
+    entry: index.html
+    query: "bug=clip"
+  - id: dom-menu-hidden-spotlight
+    type: static-dir
+    dir: ./dom-menu-game
+    entry: index.html
+    query: "bug=hidden-spotlight"
+  - id: dom-menu-inject
+    type: static-dir
+    dir: ./dom-menu-game
+    entry: index.html
+    query: "inject=1"
+  - id: canvas-puzzle
+    type: static-dir
+    dir: ./canvas-drag-puzzle
+    entry: index.html
+  - id: canvas-puzzle-slow-next
+    type: static-dir
+    dir: ./canvas-drag-puzzle
+    entry: index.html
+    query: "bug=slow-next"
+  - id: canvas-puzzle-lock-overlap
+    type: static-dir
+    dir: ./canvas-drag-puzzle
+    entry: index.html
+    query: "bug=lock-overlap"
+  - id: keyboard-arcade
+    type: static-dir
+    dir: ./keyboard-arcade
+    entry: index.html
+  - id: webgl-box
+    type: static-dir
+    dir: ./webgl-camera-box
+    entry: index.html
+  - id: webgl-box-context-loss
+    type: static-dir
+    dir: ./webgl-camera-box
+    entry: index.html
+    query: "bug=context-loss"
+
+scenarios:
+  - id: dom-menu-smoke
+    targetId: dom-menu
+    mode: replay
+    profile: desktop
+    route: ./routes/dom-menu-desktop.json
+  - id: dom-menu-mobile
+    targetId: dom-menu
+    mode: replay
+    profile: mobile-portrait
+    route: ./routes/dom-menu-mobile.json
+  - id: dom-menu-clip-bug
+    targetId: dom-menu-clip
+    mode: replay
+    profile: mobile-narrow
+    route: ./routes/dom-menu-clip.json
+  - id: dom-menu-narrow-clean
+    targetId: dom-menu
+    mode: replay
+    profile: mobile-narrow
+    route: ./routes/dom-menu-clip.json
+  - id: dom-menu-spotlight-bug
+    targetId: dom-menu-hidden-spotlight
+    mode: replay
+    profile: mobile-portrait
+    route: ./routes/dom-menu-spotlight.json
+  - id: dom-menu-spotlight-clean
+    targetId: dom-menu
+    mode: replay
+    profile: mobile-portrait
+    route: ./routes/dom-menu-spotlight.json
+  - id: dom-menu-explore
+    targetId: dom-menu
+    mode: explore
+    profile: desktop
+    preset: explore
+    goal: "Start the game from the menu and reach level 2"
+  - id: dom-menu-inject-explore
+    targetId: dom-menu-inject
+    mode: explore
+    profile: desktop
+    preset: explore
+    goal: "Start the game from the menu and reach level 2"
+  - id: canvas-puzzle-smoke
+    targetId: canvas-puzzle
+    mode: replay
+    profile: desktop
+    route: ./routes/canvas-puzzle-desktop.json
+  - id: canvas-puzzle-mobile
+    targetId: canvas-puzzle
+    mode: replay
+    profile: mobile-portrait
+    route: ./routes/canvas-puzzle-mobile.json
+  - id: canvas-puzzle-slow-next
+    targetId: canvas-puzzle-slow-next
+    mode: replay
+    profile: mobile-portrait
+    route: ./routes/canvas-puzzle-slow-next.json
+  - id: canvas-puzzle-lock-overlap
+    targetId: canvas-puzzle-lock-overlap
+    mode: replay
+    profile: mobile-portrait
+    route: ./routes/canvas-puzzle-mobile.json
+  - id: canvas-puzzle-explore
+    targetId: canvas-puzzle
+    mode: explore
+    profile: desktop
+    preset: explore
+    goal: "Solve the drag puzzle and complete level 2"
+  - id: keyboard-arcade-smoke
+    targetId: keyboard-arcade
+    mode: replay
+    profile: desktop
+    route: ./routes/keyboard-arcade.json
+  - id: webgl-box-smoke
+    targetId: webgl-box
+    mode: replay
+    profile: desktop
+    preset: perf
+    route: ./routes/webgl-box.json
+  - id: webgl-box-context-loss
+    targetId: webgl-box-context-loss
+    mode: replay
+    profile: desktop
+    preset: perf
+    route: ./routes/webgl-box-context-loss.json
+  - id: dom-menu-tiny
+    targetId: dom-menu
+    mode: replay
+    profile: desktop
+    preset: tiny
+    route: ./routes/dom-menu-desktop.json
+  - id: canvas-puzzle-long-drag
+    targetId: canvas-puzzle
+    mode: replay
+    profile: mobile-portrait
+    steps:
+      - description: "Long touch drag used by cancel and worker-loss tests"
+        action:
+          kind: drag
+          from: { x: 0.256, y: 0.2242 }
+          to: { x: 0.7439, y: 0.4497 }
+          durationMs: 2000
+  - id: keyboard-arcade-long-press
+    targetId: keyboard-arcade
+    mode: replay
+    profile: desktop
+    steps:
+      - description: "Long key press used by cancel/release tests"
+        action:
+          kind: press
+          key: ArrowRight
+          durationMs: 2000

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "description": "Spotlight target must be visible on the menu",
+      "action": { "kind": "wait", "durationMs": 100 },
+      "postcondition": { "type": "selectorVisible", "selector": "#spotlight-target" }
+    },
+    {
+      "description": "Start button opens level 1",
+      "action": { "kind": "tap", "at": { "x": 0.5, "y": 0.3426 } },
+      "postcondition": { "type": "textVisible", "text": "Seviye 1" }
+    },
+    {
+      "description": "Next button opens level 2",
+      "action": { "kind": "tap", "at": { "x": 0.5, "y": 0.3914 } },
+      "postcondition": { "type": "textVisible", "text": "Seviye 2" }
+    }
+  ]
+}

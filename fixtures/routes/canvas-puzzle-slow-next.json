@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "description": "Drag red piece into its target cell",
+      "action": { "kind": "drag", "from": { "x": 0.256, "y": 0.2242 }, "to": { "x": 0.7439, "y": 0.4497 }, "durationMs": 350 }
+    },
+    {
+      "description": "Drag blue piece into its target cell",
+      "action": { "kind": "drag", "from": { "x": 0.7439, "y": 0.2242 }, "to": { "x": 0.256, "y": 0.4497 }, "durationMs": 350 },
+      "postcondition": { "type": "probe", "path": "solved", "op": "eq", "value": true }
+    },
+    {
+      "description": "Next Level responds immediately (fails transiently with slow-next)",
+      "action": { "kind": "tap", "at": { "x": 0.5, "y": 0.6253 } },
+      "postcondition": { "type": "probe", "path": "screen", "op": "eq", "value": "level2" }
+    },
+    {
+      "description": "Wait for the delayed transition",
+      "action": { "kind": "wait", "durationMs": 3300 }
+    },
+    {
+      "description": "Level 2 eventually appears (resolves the transient failure)",
+      "action": { "kind": "wait", "durationMs": 100 },
+      "postcondition": { "type": "probe", "path": "screen", "op": "eq", "value": "level2" }
+    }
+  ]
+}
