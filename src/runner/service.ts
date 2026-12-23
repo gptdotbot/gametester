@@ -2,6 +2,7 @@ import { scalePreset } from "../contracts/playtime.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import YAML from "yaml";
 import {
   BUILTIN_PRESETS,
@@ -869,6 +870,335 @@ export class PlaytestService {
       zipBytes: packaged.bytes,
       zipSha256: packaged.sha256,
       artifact,
+    };
+  }
+
+  getBatchSummary(batchId: string): {
+    batchId: string;
+    total: number;
+    passed: number;
+    failed: number;
+    partial: number;
+    cancelled: number;
+    inconclusive: number;
+    running: number;
+    queued: number;
+    verdict: "passed" | "failed" | "partial" | "inconclusive" | "running";
+    runs: ReturnType<RunStore["listRunsByBatch"]>;
+  } {
+    const runs = this.store.listRunsByBatch(batchId);
+    if (runs.length === 0) {
+      throw new UnknownTargetError(`Unknown batch: ${batchId}`);
+    }
+    let passed = 0;
+    let failed = 0;
+    let partial = 0;
+    let cancelled = 0;
+    let inconclusive = 0;
+    let running = 0;
+    let queued = 0;
+    for (const r of runs) {
+      if (r.state === "queued") queued++;
+      else if (!isTerminalState(r.state)) running++;
+      else if (r.state === "cancelled") cancelled++;
+      else if (r.verdict === "passed") passed++;
+      else if (r.verdict === "failed") failed++;
+      else if (r.verdict === "partial") partial++;
+      else inconclusive++;
+    }
+    const verdict =
+      running > 0 || queued > 0
+        ? "running"
+        : failed > 0
+          ? "failed"
+          : partial > 0 || cancelled > 0
+            ? "partial"
+            : passed === runs.length
+              ? "passed"
+              : "inconclusive";
+    return {
+      batchId,
+      total: runs.length,
+      passed,
+      failed,
+      partial,
+      cancelled,
+      inconclusive,
+      running,
+      queued,
+      verdict,
+      runs,
+    };
+  }
+
+  exportRunAsRoute(runId: string): {
+    route: { version: 1; steps: RouteStep[] };
+    sourceRunId: string;
+    skippedActionIds: string[];
+  } {
+    this.getRun(runId);
+    const dir = this.runDir(runId);
+    const rawPath = path.join(dir, "timeline.jsonl");
+    const gzPath = path.join(dir, "timeline.jsonl.gz");
+    const timelinePath = fs.existsSync(rawPath) ? rawPath : fs.existsSync(gzPath) ? gzPath : null;
+    if (!timelinePath) {
+      throw new InvalidInputError(`No timeline found for run ${runId}`);
+    }
+    const content = timelinePath.endsWith(".gz")
+      ? zlib.gunzipSync(fs.readFileSync(timelinePath)).toString("utf-8")
+      : fs.readFileSync(timelinePath, "utf-8");
+    const intents = new Map<string, { input: unknown; description?: string }>();
+    const intentOrder: string[] = [];
+    const results = new Map<
+      string,
+      { dispatched: boolean; error?: string | null; postcondition?: { ok: boolean; detail: string } | null }
+    >();
+    for (const line of content.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const ev = JSON.parse(trimmed) as {
+          type?: string;
+          actionId?: unknown;
+          input?: unknown;
+          description?: unknown;
+          dispatched?: unknown;
+          error?: unknown;
+          postcondition?: unknown;
+        };
+        if (ev.type === "action.intent" && typeof ev.actionId === "string") {
+          if (!intents.has(ev.actionId)) intentOrder.push(ev.actionId);
+          intents.set(ev.actionId, {
+            input: ev.input,
+            ...(typeof ev.description === "string" && ev.description ? { description: ev.description } : {}),
+          });
+        } else if (ev.type === "action.result" && typeof ev.actionId === "string") {
+          results.set(ev.actionId, {
+            dispatched: ev.dispatched === true,
+            error: typeof ev.error === "string" ? ev.error : null,
+            postcondition:
+              ev.postcondition && typeof ev.postcondition === "object"
+                ? (ev.postcondition as { ok: boolean; detail: string })
+                : null,
+          });
+        }
+      } catch {
+        /* skip malformed line */
+      }
+    }
+    const steps: RouteStep[] = [];
+    const skippedActionIds: string[] = [];
+    for (const actionId of intentOrder) {
+      const intent = intents.get(actionId)!;
+      const result = results.get(actionId);
+      if (
+        !result ||
+        !result.dispatched ||
+        Boolean(result.error) ||
+        (result.postcondition !== null && result.postcondition !== undefined && !result.postcondition.ok)
+      ) {
+        skippedActionIds.push(actionId);
+        continue;
+      }
+      const candidate = {
+        action: intent.input,
+        ...(intent.description ? { description: intent.description } : {}),
+      };
+      const parsed = RouteSchema.shape.steps.element.safeParse(candidate);
+      if (parsed.success) {
+        steps.push(parsed.data);
+      } else {
+        skippedActionIds.push(actionId);
+      }
+    }
+    if (steps.length === 0) {
+      throw new InvalidInputError(`Run ${runId} has no valid completed actions to export as a route`);
+    }
+    const route = RouteSchema.parse({ version: 1, steps });
+    return { route, sourceRunId: runId, skippedActionIds };
+  }
+
+  saveTestPlan(input: {
+    planId?: string;
+    projectId: string;
+    name: string;
+    workflow: "quick_check" | "regression" | "ai_explore";
+    config: Record<string, unknown>;
+  }) {
+    return this.store.saveTestPlan(input);
+  }
+
+  getTestPlan(planId: string) {
+    const plan = this.store.getTestPlan(planId);
+    if (!plan) throw new UnknownTargetError(`Unknown test plan: ${planId}`);
+    return plan;
+  }
+
+  listTestPlans(projectId: string) {
+    return this.store.listTestPlans(projectId);
+  }
+
+  runTestPlan(
+    planId: string,
+    opts: { requireLiveWorker?: boolean; idempotencyKey?: string } = {},
+  ): StartRunBatchResult & { planVersion: number; workflow: string } {
+    const plan = this.getTestPlan(planId);
+    const cfg = plan.config as {
+      scenarioId?: string;
+      profileIds?: string[];
+      presetId?: string;
+      goal?: string;
+      durationMinutes?: number;
+    };
+    if (!cfg.scenarioId || typeof cfg.scenarioId !== "string") {
+      throw new InvalidInputError(`Test plan ${planId} is missing config.scenarioId`);
+    }
+    const result = this.startRunBatch(
+      {
+        projectId: plan.projectId,
+        scenarioId: cfg.scenarioId,
+        profileIds: Array.isArray(cfg.profileIds) && cfg.profileIds.length > 0 ? cfg.profileIds : undefined,
+        presetId: typeof cfg.presetId === "string" ? cfg.presetId : undefined,
+        goal: typeof cfg.goal === "string" ? cfg.goal : undefined,
+        durationMinutes: typeof cfg.durationMinutes === "number" ? cfg.durationMinutes : undefined,
+        idempotencyKey: opts.idempotencyKey,
+      },
+      { requireLiveWorker: opts.requireLiveWorker },
+    );
+    return { ...result, planVersion: plan.version, workflow: plan.workflow };
+  }
+
+  rerunFailedInBatch(batchId: string): {
+    sourceBatchId: string;
+    newBatchId: string;
+    rerunCount: number;
+    skippedPassedCount: number;
+    runs: ReturnType<RunStore["listRunsByBatch"]>;
+  } {
+    const summary = this.getBatchSummary(batchId);
+    const toRerun = summary.runs.filter(
+      (r) => isTerminalState(r.state) && r.verdict !== "passed",
+    );
+    if (toRerun.length === 0) {
+      return {
+        sourceBatchId: batchId,
+        newBatchId: batchId,
+        rerunCount: 0,
+        skippedPassedCount: summary.passed,
+        runs: [],
+      };
+    }
+    const first = toRerun[0]!;
+    const result = this.startRunBatch({
+      projectId: first.projectId,
+      scenarioId: first.scenarioId,
+      presetId: first.presetId,
+      profileIds: [...new Set(toRerun.map((r) => r.profileId))],
+    });
+    return {
+      sourceBatchId: batchId,
+      newBatchId: result.batchId,
+      rerunCount: result.runs.length,
+      skippedPassedCount: summary.passed,
+      runs: result.runs,
+    };
+  }
+
+  exportBatchMarkdown(batchId: string): {
+    batchId: string;
+    verdict: string;
+    markdown: string;
+  } {
+    const summary = this.getBatchSummary(batchId);
+    const lines: string[] = [
+      `# Batch Report: \`${summary.batchId}\``,
+      "",
+      `- **Overall verdict:** \`${summary.verdict}\``,
+      `- **Runs:** ${summary.total} (passed: ${summary.passed}, failed: ${summary.failed}, partial: ${summary.partial}, cancelled: ${summary.cancelled}, inconclusive: ${summary.inconclusive}, active: ${summary.running + summary.queued})`,
+      "",
+      "| Run ID | Profile | Scenario | State | Verdict | Duration (ms) | Findings |",
+      "|---|---|---|---|---|---:|---:|",
+    ];
+    for (const r of summary.runs) {
+      const findings = this.store.countFindings(r.runId);
+      lines.push(
+        `| \`${r.runId}\` | ${r.profileId} | ${r.scenarioId} | ${r.state} | ${r.verdict ?? "—"} | ${r.elapsedWallMs} | ${findings} |`,
+      );
+    }
+    lines.push("");
+    return { batchId: summary.batchId, verdict: summary.verdict, markdown: lines.join("\n") };
+  }
+
+  selectRegressionSuite(input: {
+    projectId: string;
+    buildDigest: string;
+    baselineDigest?: string | null;
+    scenarios: Array<{ id: string; tags?: string[] }>;
+    changedTags?: string[];
+    sharedEngineChanged?: boolean;
+  }): {
+    mode: "affected" | "full";
+    reason: string;
+    selectedScenarioIds: string[];
+    skippedScenarioIds: string[];
+  } {
+    const allIds = input.scenarios.map((s) => s.id);
+    if (!input.baselineDigest || input.sharedEngineChanged) {
+      return {
+        mode: "full",
+        reason: input.sharedEngineChanged
+          ? "Shared engine or control change detected; expanding to full regression"
+          : "No baseline build digest available; running full regression",
+        selectedScenarioIds: allIds,
+        skippedScenarioIds: [],
+      };
+    }
+    const baselineCoverage = this.store.listCoverageRecords(input.projectId, input.baselineDigest);
+    if (baselineCoverage.length === 0) {
+      return {
+        mode: "full",
+        reason: "Baseline build has no coverage records; running full regression",
+        selectedScenarioIds: allIds,
+        skippedScenarioIds: [],
+      };
+    }
+    const changedTagSet = new Set(input.changedTags ?? []);
+    if (changedTagSet.size === 0) {
+      return {
+        mode: "full",
+        reason: "Change scope is unspecified; falling back to full regression",
+        selectedScenarioIds: allIds,
+        skippedScenarioIds: [],
+      };
+    }
+    const failedInBaseline = new Set(
+      baselineCoverage
+        .filter((c) => c.status === "failed" || c.status === "partial" || c.status === "stale")
+        .map((c) => c.scenarioId),
+    );
+    const selected: string[] = [];
+    const skipped: string[] = [];
+    for (const s of input.scenarios) {
+      const hasChangedTag = (s.tags ?? []).some((t) => changedTagSet.has(t));
+      if (hasChangedTag || failedInBaseline.has(s.id)) {
+        selected.push(s.id);
+      } else {
+        skipped.push(s.id);
+      }
+    }
+    if (selected.length === 0) {
+      return {
+        mode: "full",
+        reason: "No scenarios matched changed tags; falling back to full regression to avoid false confidence",
+        selectedScenarioIds: allIds,
+        skippedScenarioIds: [],
+      };
+    }
+    return {
+      mode: "affected",
+      reason: `Selected ${selected.length}/${allIds.length} scenarios matching changed tags or prior failures`,
+      selectedScenarioIds: selected,
+      skippedScenarioIds: skipped,
     };
   }
 
