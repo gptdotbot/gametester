@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Finding } from "../contracts/finding.js";
 import type { Batch, Run, RunState, StopReason, Verdict } from "../contracts/run.js";
 import { ConflictError, InvalidInputError } from "../contracts/errors.js";
+import { isRunSnapshot, type RunSnapshot } from "../contracts/snapshot.js";
 import { assertRunInvariant, assertTransition } from "./state-machine.js";
 
 export type ArtifactKind =
@@ -37,6 +38,8 @@ export interface CreateBatchAndRunInput {
   mode: "smoke" | "replay" | "explore";
   idempotencyKey?: string | null;
   payloadHash: string;
+  /** Immutable run snapshot captured at start_run (stored atomically with the run). */
+  snapshotJson?: string;
 }
 
 export class LeaseLostError extends Error {
@@ -209,6 +212,11 @@ export class RunStore {
         cancel_requested INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS run_snapshots (
+        run_id TEXT PRIMARY KEY REFERENCES runs(run_id),
+        snapshot_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS findings (
         finding_id TEXT PRIMARY KEY,
         run_id TEXT NOT NULL REFERENCES runs(run_id),
@@ -296,6 +304,7 @@ export class RunStore {
     mode: "smoke" | "replay" | "explore";
     runId?: string;
     createdAt: string;
+    snapshotJson?: string;
   }): Run {
     const runId = input.runId ?? newId("run");
     this.db
@@ -305,6 +314,14 @@ export class RunStore {
          VALUES (?, ?, ?, ?, 'queued', NULL, NULL, 0, ?)`,
       )
       .run(runId, input.batchId, input.profileId, input.mode, input.createdAt);
+    if (input.snapshotJson !== undefined) {
+      this.db
+        .prepare(
+          `INSERT INTO run_snapshots (run_id, snapshot_json, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .run(runId, input.snapshotJson, input.createdAt);
+    }
     return this.getRun(runId)!;
   }
 
@@ -341,6 +358,7 @@ export class RunStore {
                 profileId: input.profileId,
                 mode: input.mode,
                 createdAt: nowIso,
+                snapshotJson: input.snapshotJson,
               });
           return { batch, run, created: false };
         }
@@ -367,6 +385,7 @@ export class RunStore {
         profileId: input.profileId,
         mode: input.mode,
         createdAt: nowIso,
+        snapshotJson: input.snapshotJson,
       });
       const batch = rowToBatch(
         this.db.prepare("SELECT * FROM batches WHERE batch_id = ?").get(batchId) as Row,
@@ -378,6 +397,27 @@ export class RunStore {
   getRun(runId: string): Run | null {
     const row = this.getRunRow(runId);
     return row ? rowToRun(row) : null;
+  }
+
+  /** Raw snapshot JSON captured at start_run, or null when absent. */
+  getRunSnapshotJson(runId: string): string | null {
+    const row = this.db
+      .prepare("SELECT snapshot_json FROM run_snapshots WHERE run_id = ?")
+      .get(runId) as Row | undefined;
+    if (!row) return null;
+    return typeof row["snapshot_json"] === "string" ? row["snapshot_json"] : null;
+  }
+
+  /** Immutable run snapshot captured at start_run, or null when absent/invalid. */
+  getRunSnapshot(runId: string): RunSnapshot | null {
+    const json = this.getRunSnapshotJson(runId);
+    if (json === null) return null;
+    try {
+      const parsed: unknown = JSON.parse(json);
+      return isRunSnapshot(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
   }
 
   requireRun(runId: string): Run {

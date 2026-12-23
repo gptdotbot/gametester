@@ -1,5 +1,12 @@
 import fs from "node:fs";
-import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from "playwright";
+import {
+  chromium,
+  type APIResponse,
+  type Browser,
+  type BrowserContext,
+  type CDPSession,
+  type Page,
+} from "playwright";
 import type { Action } from "../../contracts/action.js";
 import { StaleObservationError } from "../../contracts/action.js";
 import type { Profile } from "../../contracts/manifest.js";
@@ -45,6 +52,51 @@ interface DomSnapshot {
   probe: unknown;
 }
 
+const MAX_REDIRECTS = 5;
+
+const WEBGL_LOST_INIT_SCRIPT = `(() => {
+  let lost = 0;
+  try { window.__GAME_QA_WEBGL_LOST__ = 0; } catch {}
+  window.addEventListener("webglcontextlost", () => {
+    lost += 1;
+    try { window.__GAME_QA_WEBGL_LOST__ = lost; } catch {}
+  }, true);
+})();`;
+
+function createAbortError(reason?: unknown): Error {
+  const err = new Error(
+    typeof reason === "string" && reason.length > 0 ? `Aborted: ${reason}` : "Operation aborted",
+  );
+  err.name = "AbortError";
+  return err;
+}
+
+/** Race a driver operation against an AbortSignal (hard deadline propagation). */
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(createAbortError(signal.reason));
+  }
+  const { promise: raced, resolve, reject } = Promise.withResolvers<T>();
+  const onAbort = () => {
+    promise.catch(() => {});
+    reject(createAbortError(signal.reason));
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  promise.then(
+    (value) => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(value);
+    },
+    (err) => {
+      signal.removeEventListener("abort", onAbort);
+      reject(err);
+    },
+  );
+  return raced;
+}
+
 const DOM_SNAPSHOT_FN = (selector: string): DomSnapshot => {
   const w = window as unknown as { __GAME_QA_PROBE__?: unknown };
   let probe: unknown = null;
@@ -84,6 +136,8 @@ export class ChromiumDriver implements BrowserDriver {
   private perfTimer: NodeJS.Timeout | null = null;
   private perfLast: PerfSamplePayload | null = null;
   private starting = false;
+  private latestFramePng: Buffer | null = null;
+  private webglLostSeen = 0;
 
   constructor(private readonly options: ChromiumDriverOptions) {
     this.telemetry = new TelemetryCollector((event) => this.telemetryQueue.push(event));
@@ -114,6 +168,12 @@ export class ChromiumDriver implements BrowserDriver {
     };
   }
 
+  getLatestFrameDataUrl(maxBytes = 2_000_000): string | null {
+    const png = this.latestFramePng;
+    if (!png || png.byteLength > maxBytes) return null;
+    return `data:image/png;base64,${png.toString("base64")}`;
+  }
+
   private requirePage(): Page {
     if (!this.page) throw new Error("Driver not started");
     return this.page;
@@ -130,7 +190,7 @@ export class ChromiumDriver implements BrowserDriver {
     }
   }
 
-  async start(): Promise<void> {
+  async start(signal?: AbortSignal): Promise<void> {
     if (this.starting) return;
     this.starting = true;
     const { profile, target } = this.options;
@@ -140,12 +200,14 @@ export class ChromiumDriver implements BrowserDriver {
     // Chromium sandbox stays enabled by default. CI (or a restricted container)
     // must explicitly opt in via GAMEPLAY_QA_CHROMIUM_NO_SANDBOX=1.
     const noSandbox = process.env.GAMEPLAY_QA_CHROMIUM_NO_SANDBOX === "1";
+    const locale = profile.locale ?? "en-US";
     const browser = await chromium.launch({
       headless: this.options.headless ?? true,
       chromiumSandbox: !noSandbox,
       args: [
         ...(noSandbox ? ["--no-sandbox"] : []),
-        "--mute-audio",
+        ...(profile.audioMuted !== false ? ["--mute-audio"] : []),
+        `--lang=${locale}`,
         "--autoplay-policy=no-user-gesture-required",
         "--enable-unsafe-swiftshader",
         "--disable-background-timer-throttling",
@@ -164,25 +226,117 @@ export class ChromiumDriver implements BrowserDriver {
       userAgent: profile.userAgent,
       acceptDownloads: false,
       serviceWorkers: "block",
-      locale: "tr-TR",
+      locale,
     });
     this.context = context;
 
+    // Every HTTP(S) request is fetched manually hop by hop with maxRedirects: 0
+    // so redirect targets are egress-checked BEFORE Chromium can touch them.
     await context.route("**/*", async (route) => {
       const req = route.request();
-      const url = req.url();
-      const decision = await evaluateEgress(target.egress, url);
-      if (!decision.allowed) {
-        this.telemetry.markBlocked(url);
-        this.telemetry.push({
-          type: "network.blocked_by_policy",
-          url: redactUrl(url),
-          reason: decision.reason ?? "blocked",
-        });
-        await route.abort("blockedbyclient").catch(() => {});
+      const originalUrl = req.url();
+      let parsedUrl: URL | null = null;
+      try {
+        parsedUrl = new URL(originalUrl);
+      } catch {
+        parsedUrl = null;
+      }
+      if (!parsedUrl || (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:")) {
+        await route.continue().catch(() => {});
         return;
       }
-      await route.continue().catch(() => {});
+
+      let currentUrl = originalUrl;
+      let method = req.method().toUpperCase();
+      let headers: Record<string, string> = {};
+      let postData: Buffer | null = null;
+      try {
+        headers = await req.allHeaders();
+      } catch {
+        headers = {};
+      }
+      if (method !== "GET" && method !== "HEAD") {
+        try {
+          postData = req.postDataBuffer();
+        } catch {
+          postData = null;
+        }
+      }
+      delete headers["host"];
+      delete headers["content-length"];
+      const dropBodyHeaders = () => {
+        delete headers["content-length"];
+        delete headers["content-type"];
+        delete headers["transfer-encoding"];
+      };
+
+      const block = async (blockedUrl: string, reason: string): Promise<void> => {
+        this.telemetry.markBlocked(originalUrl);
+        this.telemetry.push({
+          type: "network.blocked_by_policy",
+          url: redactUrl(blockedUrl),
+          reason,
+        });
+        await route.abort("blockedbyclient").catch(() => {});
+      };
+
+      let redirects = 0;
+      try {
+        for (let hop = 0; ; hop++) {
+          const decision = await evaluateEgress(target.egress, currentUrl);
+          if (!decision.allowed) {
+            const baseReason = decision.reason ?? "blocked";
+            await block(currentUrl, hop === 0 ? baseReason : `redirect_${baseReason}`);
+            return;
+          }
+
+          let response: APIResponse;
+          if (hop === 0) {
+            response = await route.fetch({ maxRedirects: 0 });
+          } else {
+            response = await route.fetch({
+              url: currentUrl,
+              maxRedirects: 0,
+              method,
+              headers,
+              ...(postData ? { postData } : {}),
+            });
+          }
+
+          const status = response.status();
+          const isRedirect =
+            status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+          if (!isRedirect) {
+            await route.fulfill({ response });
+            return;
+          }
+          const location = response.headers()["location"];
+          if (!location) {
+            await block(currentUrl, "invalid_redirect");
+            return;
+          }
+          redirects++;
+          if (redirects > MAX_REDIRECTS) {
+            await block(currentUrl, "too_many_redirects");
+            return;
+          }
+          let nextUrl: string;
+          try {
+            nextUrl = new URL(location, currentUrl).toString();
+          } catch {
+            await block(currentUrl, "invalid_redirect");
+            return;
+          }
+          if (status === 303 || ((status === 301 || status === 302) && method === "POST")) {
+            method = "GET";
+            postData = null;
+            dropBodyHeaders();
+          }
+          currentUrl = nextUrl;
+        }
+      } catch {
+        await route.abort("failed").catch(() => {});
+      }
     });
 
     if (typeof context.routeWebSocket === "function") {
@@ -210,6 +364,7 @@ export class ChromiumDriver implements BrowserDriver {
         .catch(() => {});
     }
 
+    await context.addInitScript({ content: WEBGL_LOST_INIT_SCRIPT });
     if (this.options.perfSampling) {
       await installPerfProbe(context);
     }
@@ -232,16 +387,23 @@ export class ChromiumDriver implements BrowserDriver {
     }
 
     try {
-      await page.goto(target.url, { waitUntil: "domcontentloaded", timeout: 20000 });
+      await raceAbort(
+        page.goto(target.url, { waitUntil: "domcontentloaded", timeout: 20000 }),
+        signal,
+      );
     } catch (e) {
       await this.close();
+      if (signal?.aborted || (e instanceof Error && e.name === "AbortError")) {
+        throw createAbortError(signal?.reason);
+      }
       throw new TargetUnreachableError(
         `Failed to open target ${redactUrl(target.url)}: ${e instanceof Error ? e.message : String(e)}`,
       );
     }
-    const readiness = await waitForReady(page, this.options.readyTimeoutMs ?? 8000);
+    const readiness = await waitForReady(page, this.options.readyTimeoutMs ?? 8000, signal);
     if (!readiness.ready) {
       await this.close();
+      if (signal?.aborted) throw createAbortError(signal.reason);
       throw new TargetUnreachableError(`Target not ready: ${readiness.detail}`);
     }
     this.assertSafeLocation();
@@ -260,19 +422,33 @@ export class ChromiumDriver implements BrowserDriver {
     this.starting = false;
   }
 
-  async observe(options: ObserveOptions = {}): Promise<Observation> {
+  async observe(options: ObserveOptions = {}, signal?: AbortSignal): Promise<Observation> {
     const page = this.requirePage();
     this.assertSafeLocation();
     this.seq++;
     const observationId = `obs_${String(this.seq).padStart(6, "0")}`;
-    const snap = await page.evaluate(DOM_SNAPSHOT_FN, INTERACTIVE_SELECTOR);
+    const snap = await raceAbort(page.evaluate(DOM_SNAPSHOT_FN, INTERACTIVE_SELECTOR), signal);
     const viewportCss = page.viewportSize() ?? this.options.profile.viewport;
-    const pngBuffer = await page.screenshot({ type: "png", scale: "css" });
+    const pngBuffer = await raceAbort(page.screenshot({ type: "png", scale: "css" }), signal);
+    this.latestFramePng = pngBuffer;
     const saved = this.screenshots.savePng(pngBuffer, {
       observationId,
       seq: this.seq,
       critical: options.critical,
     });
+    const webglLost = await raceAbort(
+      page
+        .evaluate(() => {
+          const w = window as unknown as { __GAME_QA_WEBGL_LOST__?: number };
+          return typeof w.__GAME_QA_WEBGL_LOST__ === "number" ? w.__GAME_QA_WEBGL_LOST__ : 0;
+        })
+        .catch(() => 0),
+      signal,
+    );
+    if (webglLost > this.webglLostSeen) {
+      this.telemetry.push({ type: "webgl.context_lost", count: webglLost - this.webglLostSeen });
+    }
+    this.webglLostSeen = webglLost;
     this.pixelSamples.set(observationId, saved.pixelSample);
     if (this.pixelSamples.size > 12) {
       const oldest = this.pixelSamples.keys().next().value;
@@ -285,7 +461,7 @@ export class ChromiumDriver implements BrowserDriver {
       capturedAt: new Date().toISOString(),
       viewportCss: { width: viewportCss.width, height: viewportCss.height },
       imagePixels: saved.imagePixels,
-      screenshotRelPath: saved.thumb?.relPath ?? null,
+      screenshotRelPath: saved.thumb?.relPath ?? saved.canonicalRelPath ?? null,
       fullPngRelPath: saved.full?.relPath ?? null,
       url: redactUrl(snap.url),
       title: sanitizeForLog(snap.title, 200),
@@ -293,6 +469,8 @@ export class ChromiumDriver implements BrowserDriver {
       interactiveCount: snap.interactiveCount,
       visualHash: saved.visualHash,
       visualHashMasked: saved.visualHashMasked,
+      duplicateOfPrevious: saved.duplicate,
+      canonicalScreenshotRelPath: saved.canonicalRelPath,
       probe: snap.probe ?? null,
     };
     this.latestObservationId = observationId;
@@ -340,8 +518,11 @@ export class ChromiumDriver implements BrowserDriver {
             throw new Error("Reload is not allowed by this scenario");
           }
           await this.releaseInputs();
-          await page.reload({ waitUntil: "domcontentloaded", timeout: 20000 });
-          const readiness = await waitForReady(page, this.options.readyTimeoutMs ?? 8000);
+          await raceAbort(
+            page.reload({ waitUntil: "domcontentloaded", timeout: 20000 }),
+            signal,
+          );
+          const readiness = await waitForReady(page, this.options.readyTimeoutMs ?? 8000, signal);
           if (!readiness.ready) throw new TargetUnreachableError(`Target not ready after reload: ${readiness.detail}`);
           await sleep(100, signal);
           break;
@@ -358,16 +539,22 @@ export class ChromiumDriver implements BrowserDriver {
     pc: Postcondition,
     before: Observation,
     after: Observation,
+    signal?: AbortSignal,
   ): Promise<PostconditionResult> {
     const page = this.requirePage();
-    return evaluatePostcondition(page, pc, {
-      before,
-      after,
-      pixelSampleBefore: this.pixelSamples.get(before.observationId) ?? null,
-      pixelSampleAfter: this.pixelSamples.get(after.observationId) ?? null,
-      consoleErrorCount: this.telemetry.consoleErrorCount,
-      waitMs: 1200,
-    });
+    return evaluatePostcondition(
+      page,
+      pc,
+      {
+        before,
+        after,
+        pixelSampleBefore: this.pixelSamples.get(before.observationId) ?? null,
+        pixelSampleAfter: this.pixelSamples.get(after.observationId) ?? null,
+        consoleErrorCount: this.telemetry.consoleErrorCount,
+        waitMs: 1200,
+      },
+      signal,
+    );
   }
 
   async samplePerf(): Promise<PerfSamplePayload | null> {
@@ -403,6 +590,7 @@ export class ChromiumDriver implements BrowserDriver {
     this.cdp = null;
     this.desktop = null;
     this.touch = null;
+    this.latestFramePng = null;
     await context?.close().catch(() => {});
     await browser?.close().catch(() => {});
   }

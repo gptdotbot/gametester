@@ -116,12 +116,24 @@ scenarios:
     profile: desktop
     preset: explore
     goal: "Start the game from the menu and reach level 2"
+    observationMode: fixture
+    terminalPostcondition:
+      type: probe
+      path: screen
+      op: eq
+      value: level2
   - id: dom-menu-inject-explore
     targetId: dom-menu-inject
     mode: explore
     profile: desktop
     preset: explore
     goal: "Start the game from the menu and reach level 2"
+    observationMode: fixture
+    terminalPostcondition:
+      type: probe
+      path: screen
+      op: eq
+      value: level2
   - id: canvas-puzzle-smoke
     targetId: canvas-puzzle
     mode: replay
@@ -148,6 +160,12 @@ scenarios:
     profile: desktop
     preset: explore
     goal: "Solve the drag puzzle and complete level 2"
+    observationMode: fixture
+    terminalPostcondition:
+      type: probe
+      path: screen
+      op: eq
+      value: complete
   - id: keyboard-arcade-smoke
     targetId: keyboard-arcade
     mode: replay

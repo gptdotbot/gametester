@@ -38,7 +38,14 @@ There are **no** action kinds for arbitrary navigation, `evaluate`, shell execut
 | `storageEquals` | `key`, `value` | `localStorage.getItem(key) === value` |
 | `noConsoleErrors` | — | Console error count since run start is 0 |
 
-A postcondition failure creates an `observed_once` finding. If the same postcondition later succeeds (within the same run), it stays `observed_once` (transient); otherwise it escalates to `confirmed`. A critical full PNG is captured on failure.
+A postcondition failure creates an `observed_once` finding. Classification at run end:
+
+- if the same postcondition later succeeds, it stays `observed_once` / `medium` (transient);
+- if it fails repeatedly (`failureCount >= 2`), it becomes `confirmed` / `high`;
+- a single deterministic layout failure (`noHorizontalOverflow`, `selectorVisible`) is `confirmed` / `high` (direct layout measurement);
+- any other single failure remains `observed_once` / `medium` and is never promoted to `confirmed` from one observation alone.
+
+A critical full PNG is captured on failure. A scenario may also declare `terminalPostcondition`, an independent goal verifier evaluated after the policy reports done; a run is never `passed` on model self-report or zero actions alone.
 
 ## 4. Route JSON (`version: 1`)
 
@@ -62,22 +69,31 @@ A `smoke` or `replay` scenario uses a `route` file or inline `steps`. If `smoke`
 
 On every run, the `window.__GAME_QA_PROBE__` getter (read-only snapshot) is read. The probe is untrusted page data; policies and models treat it strictly as data.
 
-- `ready: true` → readiness.
-- `hint` → suggested next `ActionSpec` for the fake provider and tests.
-- `screen` and game-specific fields → postconditions and explore.
-- `visualIssues: [{ title, description, severity? }]` → reported as `UX_review` findings (not logic defects).
+`scenario.observationMode` controls what a model provider may see:
 
-Observation object: `observationId`, `seq`, `viewportCss`, `imagePixels`, `screenshotRelPath`, `fullPngRelPath?`, `url` (redacted), `title`, `textSummary` (untrusted, 2000 chars, stripped of tags), `interactiveCount`, `visualHash`, `visualHashMasked`, `probe`.
+| Mode | Probe to model | Intended use |
+|---|---|---|
+| `visual-only` (default) | **never** (`probe` omitted) | real games; screenshot + DOM text only |
+| `assisted-readonly` | sanitized read-only probe | opt-in assisted QA |
+| `fixture` | full fixture probe (hints, self-reports) | deterministic CI fixtures |
+
+- `ready: true` → readiness.
+- `hint` → suggested next `ActionSpec` for the fixture-only `FakeProvider` (CI/fixture provider; never a real model).
+- `screen` and game-specific fields → postconditions and explore.
+- `visualIssues: [{ title, description, severity? }]` → reported as `UX_review` fixture self-report findings, labeled separately from model-proposed findings.
+- Model `proposedFindings` (severity, confidence, title, expected, observed, observationId/evidenceIds) are bounded, schema-validated, and labeled as model-proposed; they pass through `validator.ts` before being stored.
+
+Observation object: `observationId`, `seq`, `viewportCss`, `imagePixels`, `screenshotRelPath` (canonical archived thumbnail even for deduped frames), `fullPngRelPath?`, `url` (redacted), `title`, `textSummary` (untrusted, 2000 chars, stripped of tags), `interactiveCount`, `visualHash`, `visualHashMasked`, `probe`, `duplicateOfPrevious?`, `canonicalScreenshotRelPath?`. The current frame is also kept ephemerally in driver memory so a model receives the latest image even when the archive dedups a similar frame; if no image is available, the run records an explicit `environment_limited` limitation and cannot pass visual QA.
 
 ## 6. Profiles and Mobile Emulation
 
-| Profile | Viewport (CSS) | DPR | isMobile | hasTouch |
-|---|---|---|---|---|
-| `desktop` | 1440×900 | 1 | false | false |
-| `mobile-portrait` | 390×844 | 3 | true | true |
-| `mobile-narrow` | 360×640 | 2 | true | true |
+| Profile | Viewport (CSS) | DPR | isMobile | hasTouch | locale | audioMuted |
+|---|---|---|---|---|---|---|
+| `desktop` | 1440×900 | 1 | false | false | `en-US` | `true` |
+| `mobile-portrait` | 390×844 | 3 | true | true | `en-US` | `true` |
+| `mobile-narrow` | 360×640 | 2 | true | true | `en-US` | `true` |
 
-Mobile profiles use **Chromium mobile emulation**. They are not presented as evidence for physical Android/iOS devices, Safari, or real-device GPU/audio; both the report and `manifest.json` state this explicitly.
+Profiles may set `locale` (default `en-US`) and `audioMuted` (default `true`); `audioMuted: false` launches Chromium without `--mute-audio` for explicit audio fidelity runs. Mobile profiles use **Chromium mobile emulation**. They are not presented as evidence for physical Android/iOS devices, Safari, or real-device GPU/audio; both the report and `manifest.json` state this explicitly.
 
 ## 7. Mobile Touch Sequence
 
@@ -90,5 +106,9 @@ Mobile profiles use **Chromium mobile emulation**. They are not presented as evi
 `maxWallMs`, `maxActions`, `maxModelCalls`, `maxArtifactBytes`, `maxIdleMs`, `perfSampling`, `perfSampleIntervalMs`.
 
 - `maxModelCalls: 0` does not mean a zero-call cap on non-explore presets (treated as unlimited); manifest validation requires `≥ 1` for `explore` scenarios.
+- Model budget accounting tracks decisions and real HTTP attempts separately. Every HTTP attempt (including 429/5xx retries) is checked against the global budget before the request; `maxModelCalls=1` permits at most one HTTP request. Token usage is tracked separately.
+- A hard wall-time deadline aborts navigation, retries and postcondition waits through an `AbortSignal`; cleanup and finalization run under a separate bounded grace period.
 - `time_limit` alone is not `failed`.
 - When `maxArtifactBytes` is exceeded, `ScreenshotManager` drops new images (`metrics.screenshotsDropped`) without deleting existing evidence.
+- The timeline JSONL has its own disk size cap (further events are dropped and counted) and is gzip-compressed with a streaming pipeline on finalize (never loaded whole into RAM).
+- At `start_run`, the resolved manifest, target, scenario, route steps/hash, profile, preset, permissions and static-dir build digest are stored as an immutable snapshot in SQLite. Workers and crash recovery execute only from that snapshot; a changed registry affects only new runs, and a changed `static-dir` build hash blocks the run (`blocked` / `inconclusive` / `harness_error` with `build_changed`).

@@ -20,6 +20,8 @@ export interface ScreenshotResult {
   dropped: boolean;
   thumb: SavedImage | null;
   full: SavedImage | null;
+  /** Thumbnail relPath representing this frame (own thumb, or the last saved frame for duplicates). */
+  canonicalRelPath: string | null;
   pixelSample: Uint8Array;
   imagePixels: { width: number; height: number };
 }
@@ -164,6 +166,7 @@ export class ScreenshotManager {
   droppedCount = 0;
   savedCount = 0;
   private lastHash: string | null = null;
+  private lastSavedRelPath: string | null = null;
   private readonly artifactsDir: string;
 
   constructor(
@@ -199,6 +202,7 @@ export class ScreenshotManager {
         dropped: false,
         thumb: null,
         full: null,
+        canonicalRelPath: this.lastSavedRelPath,
         pixelSample,
         imagePixels,
       };
@@ -221,6 +225,7 @@ export class ScreenshotManager {
         dropped: true,
         thumb: null,
         full: null,
+        canonicalRelPath: null,
         pixelSample,
         imagePixels,
       };
@@ -243,6 +248,7 @@ export class ScreenshotManager {
       this.totalBytes += savedFull.bytes;
     }
     this.savedCount++;
+    this.lastSavedRelPath = thumbRel;
 
     return {
       observationId: opts.observationId,
@@ -252,6 +258,7 @@ export class ScreenshotManager {
       dropped: false,
       thumb: savedThumb,
       full: savedFull,
+      canonicalRelPath: thumbRel,
       pixelSample,
       imagePixels,
     };

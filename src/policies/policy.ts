@@ -5,8 +5,9 @@ import type {
   FindingClass,
   Severity,
 } from "../contracts/finding.js";
-import type { Scenario } from "../contracts/manifest.js";
+import type { ObservationMode, Scenario } from "../contracts/manifest.js";
 import type { Observation, Postcondition } from "../contracts/observation.js";
+import type { ModelBudgetGate } from "./providers/provider.js";
 
 export interface PlannedAction {
   spec: ActionSpec;
@@ -25,6 +26,11 @@ export interface ProposedFinding {
   description: string;
   evidenceIds?: string[];
   reproduction?: string;
+  /** Distinguishes model-proposed findings from fixture self-reports. */
+  origin?: "model" | "fixture";
+  expected?: string;
+  observed?: string;
+  observationId?: string;
 }
 
 export interface PolicyMemory {
@@ -78,6 +84,11 @@ export interface PolicyContext {
   stepIndex: number;
   remainingActions: number;
   maxActions: number;
+  observationMode?: ObservationMode;
+  /** Ephemeral current frame data URL (present even when disk dedup dropped the frame). */
+  currentFrameDataUrl?: string | null;
+  /** Global model budget gate forwarded to providers. */
+  modelBudget?: ModelBudgetGate;
 }
 
 export interface PlayPolicy {

@@ -43,6 +43,19 @@ describe("SQLite RunStore", () => {
     store.close();
   });
 
+  it("keeps the original snapshot when an idempotency key returns an existing run", () => {
+    const store = makeStore();
+    const first = store.createBatchAndRun({ ...batchInput("snapshot-key"), snapshotJson: "{\"version\":1}" });
+    expect(first.created).toBe(true);
+    expect(store.getRunSnapshotJson(first.run.runId)).toBe("{\"version\":1}");
+
+    const duplicate = store.createBatchAndRun({ ...batchInput("snapshot-key"), snapshotJson: "{\"version\":2}" });
+    expect(duplicate.created).toBe(false);
+    expect(duplicate.run.runId).toBe(first.run.runId);
+    expect(store.getRunSnapshotJson(first.run.runId)).toBe("{\"version\":1}");
+    store.close();
+  });
+
   it("prevents two active runs on the same profile and fences leases by generation", () => {
     const store = makeStore();
     const r1 = store.createBatchAndRun(batchInput(null)).run;

@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased — review fixes (GT-01 … GT-08)
+
+### Fixed
+
+- **GT-01**: model `done:true` / empty plan no longer yields `passed` on its own; explicit replay/smoke routes and scenarios with `terminalPostcondition` are verified by an independent terminal postcondition, and unverified explore runs (including zero-action runs) close as `partial`.
+- **GT-02**: uncaught `pageerror`, page crash, WebGL context loss and critical first-party asset/network failures become deduplicated, evidence-backed findings that affect the verdict. Policy-blocked third-party requests and `console.warn` are not game failures.
+- **GT-03**: Chromium route handling now validates every HTTP(S) redirect hop manually (`route.fetch` with `maxRedirects: 0`, max 5 hops) before fetching, closing the redirect-hop egress bypass; allowlist boundaries are documented in `SECURITY.md` and `docs/security-threat-model.md`.
+- **GT-04**: archived screenshot dedup is separated from the ephemeral current frame sent to models; duplicate observations keep a canonical archived evidence ref, and missing visual input is recorded as an explicit `environment_limited` limitation.
+- **GT-05**: explicit `visual-only` (default), `assisted-readonly` and `fixture` observation modes; `visual-only` never sends `__GAME_QA_PROBE__` data to models. Bounded `proposedFindings` flow from provider → policy → executor → validator and are labeled separately from fixture self-reports.
+- **GT-06**: decisions, real HTTP attempts (including 429/5xx retries) and token usage are tracked separately; the global model budget is checked before every HTTP request; hard wall-time deadlines propagate through `AbortSignal` to navigation, retries and postcondition polling with a bounded cleanup/finalization grace period.
+- **GT-07**: `start_run` stores an immutable SQLite snapshot (manifest, target, scenario, resolved route steps/hash, profile, preset, permissions, static-dir build digest); workers and crash-recovery reporting execute only from that snapshot, and a changed static-dir build blocks the run (`build_changed`).
+- **GT-08**: a single non-layout postcondition failure stays `observed_once` / `medium`; `confirmed` requires a repeated failure (N/M) or direct deterministic layout evidence. The validator also checks artifact registration and observation-frame/timeline linkage.
+
+### Added
+
+- Phase-aware readiness (`active` / `splash` / `error` / `blank` / `timeout`), batch replanning after meaningful screen changes, profile-managed `locale` (default `en-US`) and `audioMuted` (default `true`), streaming gzip timeline finalization with a disk size cap, and Vitest regression suites under `tests/regression/`.
+
 ## 0.1.0 — 2026-12-23
 
 Initial release (M0–M5 of the v0.1 plan).

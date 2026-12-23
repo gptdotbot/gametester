@@ -77,6 +77,10 @@ export const ObservationSchema = z
     visualHash: z.string().nullable(),
     visualHashMasked: z.string().nullable().optional(),
     probe: z.unknown().nullable(),
+    /** True when the frame matched the previous frame and was deduped on disk. */
+    duplicateOfPrevious: z.boolean().optional(),
+    /** Canonical archived thumbnail relPath for duplicate frames. */
+    canonicalScreenshotRelPath: z.string().nullable().optional(),
   })
   .strict();
 export type Observation = z.infer<typeof ObservationSchema>;

@@ -10,15 +10,18 @@ export interface ObserveOptions {
 
 export interface BrowserDriver {
   readonly profile: Profile;
-  start(): Promise<void>;
-  observe(options?: ObserveOptions): Promise<Observation>;
+  start(signal?: AbortSignal): Promise<void>;
+  observe(options?: ObserveOptions, signal?: AbortSignal): Promise<Observation>;
   perform(action: Action, before: Observation, signal?: AbortSignal): Promise<void>;
   checkPostcondition(
     pc: Postcondition,
     before: Observation,
     after: Observation,
+    signal?: AbortSignal,
   ): Promise<PostconditionResult>;
   samplePerf(): Promise<PerfSamplePayload | null>;
+  /** Ephemeral current frame as a data URL, independent of disk dedup. */
+  getLatestFrameDataUrl?(maxBytes?: number): string | null;
   drainTelemetry(): TelemetryEvent[];
   releaseInputs(): Promise<void>;
   close(): Promise<void>;

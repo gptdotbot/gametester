@@ -36,7 +36,7 @@ Single package / modular monolith: CLI and MCP share the same `PlaytestService` 
 
 | Module | Responsibility |
 |---|---|
-| `src/contracts/*` | Zod schemas: manifest, action, observation/postcondition, run, finding, timeline, error codes |
+| `src/contracts/*` | Zod schemas: manifest, action, observation/postcondition, run, finding, timeline, error codes, immutable `RunSnapshot` |
 | `src/security/egress.ts` | Origin allowlist, private/loopback/metadata IPv4/IPv6 blocking, DNS rebinding check |
 | `src/security/paths.ts` | Lexical + realpath containment, ID formats |
 | `src/security/redaction.ts` | URL query/credential, header, JWT/Bearer/key=value redaction |
@@ -75,7 +75,7 @@ Rules (`state-machine.ts`):
 - `blocked` is never `failed` (getting stuck is not labeled as a game bug; it is `inconclusive`).
 
 Verdict derivation (`executor.ts`):
-- `goal_completed`: `failed` if any `confirmed` finding exists; `partial` if any `observed_once | UX_review | environment_limited | harness_error` finding exists; otherwise `passed`.
+- `goal_completed`: `failed` if any `confirmed` finding exists; `partial` if any `observed_once | UX_review | environment_limited | harness_error` finding exists; otherwise `passed` only when an independent terminal goal verifier (`scenario.terminalPostcondition`, or the last route postcondition for replay/smoke) passes and (in explore) at least one action was executed. Model `done:true` / empty plan alone never yields `passed`.
 - `time_limit | budget_limit`: `failed` if `confirmed` exists, otherwise `partial`.
 - Provider error: `completed` + `partial` + `harness_error` + `environment_limited` finding; browser evidence is preserved.
 - Worker loss: `interrupted` + `partial` + `worker_lost`.
@@ -87,17 +87,20 @@ Verdict derivation (`executor.ts`):
 - While running, the executor periodically calls `renewLease(runId, owner, generation)`; if `changes != 1`, the lease was lost and work is aborted via `AbortController`.
 - If a worker dies, its lease expires within the TTL; a new worker marks the run `interrupted`/`partial`/`worker_lost` via `recoverExpiredLeases()` and generates `report.md`.
 - `requestCancel`: marks a `queued` run `cancelled` immediately; sets `cancel_requested=1` on an active run; the worker/executor aborts, runs `releaseInputs()`, and records `action.result` with `error:"aborted"` and `run.stopped` with `user_cancel`.
+- Immutable snapshot: `start_run` stores the resolved manifest, target, scenario, resolved route steps/hash, profile, preset, permissions and static-dir build digest in `run_snapshots`. The worker and crash-recovery report generation read only that snapshot; registry edits affect only new runs. If the static-dir build digest differs at execution time, the run closes `blocked` / `inconclusive` / `harness_error` with `build_changed`.
+- Hard deadline: a wall-time `AbortSignal` aborts navigation, provider retries and postcondition polling; cleanup/finalization use a separate bounded grace period.
 
 ## 5. Evidence Chain
 
-1. `driver.observe()` → PNG screenshot, DOM text (untrusted, 2000 chars), probe snapshot, viewport.
-2. `ScreenshotManager` → 64-bit dHash + viewport-masked dHash + 32×32 pixel sample; 640px JPEG thumbnail; full PNG at critical moments; perceptual dedup (hamming ≤ 2); on quota overflow, new images are dropped and `droppedCount` increases.
-3. `TimelineRecorder` → each event is a single-line JSON record (`schemaVersion:1`, monotonic `seq`/`tMs`). Finalized as `timeline.jsonl.gz`.
-4. `action.intent` → `action.result` (`observationBefore`, `observationAfter`, `postcondition`, `error`).
-5. Postcondition failure → `observed_once` finding; if the same postcondition passes on a later step it remains `observed_once` (transient), otherwise it escalates to `confirmed`. A critical full PNG is captured.
-6. `validateFindings`: every finding must belong to the same run and include at least one valid `obs_*`, `art_*`, or `seq:<n>` reference. Missing/invalid evidence → downgraded to `hypothesis` + `low` confidence. Findings from another run are rejected.
-7. `writeRunExports` → `report.md` (6 sections), `findings.json`, `manifest.json`, `metrics.json`.
-8. `packageRun` → `checksums.sha256` + allowlist ZIP (`storageState`, secrets, and DB are never included); `temp → rename`.
+1. `driver.observe()` → PNG screenshot, DOM text (untrusted, 2000 chars), probe snapshot, viewport. The latest PNG is also kept ephemerally in driver memory.
+2. `ScreenshotManager` → 64-bit dHash + viewport-masked dHash + 32×32 pixel sample; 640px JPEG thumbnail; full PNG at critical moments; perceptual dedup (hamming ≤ 2); on quota overflow, new images are dropped and `droppedCount` increases. Deduped observations keep a canonical archived thumbnail ref; the model still receives the ephemeral current frame.
+3. `TimelineRecorder` → each event is a single-line JSON record (`schemaVersion:1`, monotonic `seq`/`tMs`) capped by a disk limit; finalized as `timeline.jsonl.gz` with a streaming gzip pipeline.
+4. `action.intent` → `action.result` (`observationBefore`, `observationAfter`, `postcondition`, `error`). After a meaningful screen/state change in a multi-action batch the executor replans instead of re-tagging the remaining actions.
+5. Postcondition failure → `observed_once` finding; resolved later → transient `observed_once`; repeated failure (N/M) → `confirmed`; single deterministic layout failure (`noHorizontalOverflow`, `selectorVisible`) → `confirmed`; other single failures stay `observed_once`. A critical full PNG is captured.
+6. Uncaught `pageerror`, page crash, WebGL context loss and critical same-origin asset/network failures become deduplicated findings with evidence IDs and affect the verdict. Policy-blocked third-party analytics/ad requests and `console.warn` are not game failures.
+7. `validateFindings`: every finding must belong to the same run, cite at least one valid `obs_*`, `art_*`, or `seq:<n>` reference, and (when relation data is supplied) artifacts must be registered and linked to an observation frame / timeline `observation.captured` event. Missing/invalid evidence → downgraded to `hypothesis` + `low` confidence. Findings from another run are rejected.
+8. `writeRunExports` → `report.md` (6 sections), `findings.json`, `manifest.json`, `metrics.json`.
+9. `packageRun` → `checksums.sha256` + allowlist ZIP (`storageState`, secrets, and DB are never included); `temp → rename`.
 
 ## 6. MCP Surface
 
@@ -109,8 +112,8 @@ Verdict derivation (`executor.ts`):
 
 ## 7. Model Provider
 
-- `ModelProvider.decide(BoundedObservationContext)`: observations are passed as data wrapped in `<UNTRUSTED_GAME_OBSERVATION>`; the model returns only a JSON plan.
-- `openai-compat`: local/private endpoints are allowed by default; public endpoints require `allowExternalModel: true`. Supports timeouts, 429 `Retry-After`, 5xx exponential backoff, and token usage tracking; if pricing is unknown, `costUsd: null`.
+- `ModelProvider.decide(BoundedObservationContext)`: observations are passed as data wrapped in `<UNTRUSTED_GAME_OBSERVATION>`; the model returns only a JSON plan and bounded `proposedFindings`. In `visual-only` mode `__GAME_QA_PROBE__` data is never sent; `assisted-readonly` and `fixture` expose the probe explicitly. The `FakeProvider` is labeled as a deterministic CI/fixture provider only.
+- `openai-compat`: local/private endpoints are allowed by default; public endpoints require `allowExternalModel: true`. Supports timeouts, 429 `Retry-After`, 5xx exponential backoff, and token usage tracking; if pricing is unknown, `costUsd: null`. Before every HTTP attempt (including retries) it consumes one unit from the global model budget gate, so `maxModelCalls=1` cannot send two HTTP requests; decisions, HTTP attempts and token usage are tracked separately.
 - If output fails Zod validation, the plan is empty and the policy falls back to a safe `wait`. Action kinds like `navigate`/`evaluate` do not exist in the schema.
 - Low confidence (<0.25) is treated as unreliable and falls back to `wait`.
 - Stuck detector: masked perceptual hash + action signature; after 3 similar steps tries an alternate input (Enter) → (if allowed) reload → `blocked`/`inconclusive` (`stuck_limit`). Never labeled as a game bug.

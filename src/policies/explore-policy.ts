@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { ActionSpecSchema, actionSignature, type ActionSpec } from "../contracts/action.js";
+import type { ObservationMode } from "../contracts/manifest.js";
 import { safeJoin } from "../security/paths.js";
 import { StuckDetector } from "./stuck-detector.js";
 import type {
@@ -7,10 +8,12 @@ import type {
   PlayPolicy,
   PolicyContext,
   PolicyDecision,
+  ProposedFinding,
 } from "./policy.js";
 import type {
   BoundedObservationContext,
   ModelDecision,
+  ModelProposedFinding,
   ModelProvider,
 } from "./providers/provider.js";
 import { wrapUntrustedGameObservation } from "../security/policy.js";
@@ -19,6 +22,40 @@ export interface ExplorePolicyOptions {
   provider: ModelProvider;
   maxPlanActions?: number;
   screenshotMaxBytes?: number;
+  /** Observation mode for provider inputs; defaults to "visual-only". */
+  observationMode?: ObservationMode;
+}
+
+function mapProposedFinding(pf: ModelProposedFinding, ctx: PolicyContext): ProposedFinding | null {
+  if (!pf || typeof pf.title !== "string" || pf.title.trim().length === 0) return null;
+  const observed = typeof pf.observed === "string" ? pf.observed.slice(0, 600) : undefined;
+  const expected = typeof pf.expected === "string" ? pf.expected.slice(0, 400) : undefined;
+  const parts: string[] = [];
+  if (observed) parts.push(`Observed: ${observed}`);
+  if (expected) parts.push(`Expected: ${expected}`);
+  const description = (parts.length > 0 ? parts.join(" ") : pf.title).slice(0, 600);
+  const evidenceIds: string[] = [];
+  const seen = new Set<string>();
+  const candidates = [pf.observationId ?? ctx.observation.observationId, ...(pf.evidenceIds ?? [])];
+  for (const id of candidates) {
+    if (typeof id !== "string" || id.length === 0 || seen.has(id)) continue;
+    seen.add(id);
+    evidenceIds.push(id);
+  }
+  const finding: ProposedFinding = {
+    class: "UX_review",
+    severity: pf.severity,
+    confidence: pf.confidence ?? "medium",
+    category: "ux",
+    title: pf.title.slice(0, 160),
+    description,
+    evidenceIds,
+    origin: "model",
+  };
+  if (expected !== undefined) finding.expected = expected;
+  if (observed !== undefined) finding.observed = observed;
+  if (pf.observationId !== undefined) finding.observationId = pf.observationId;
+  return finding;
 }
 
 /**
@@ -33,15 +70,24 @@ export class ExplorePolicy implements PlayPolicy {
   private readonly stuck = new StuckDetector({ noChangeThreshold: 3, loopThreshold: 3 });
   private readonly maxPlanActions: number;
   private readonly screenshotMaxBytes: number;
+  private readonly observationMode?: ObservationMode;
 
   constructor(private readonly options: ExplorePolicyOptions) {
     this.wantsImage = options.provider.wantsImage === true;
     this.maxPlanActions = options.maxPlanActions ?? 3;
     this.screenshotMaxBytes = options.screenshotMaxBytes ?? 2_000_000;
+    this.observationMode = options.observationMode;
   }
 
   private readScreenshotDataUrl(ctx: PolicyContext): string | null {
-    const rel = ctx.observation.fullPngRelPath ?? ctx.observation.screenshotRelPath;
+    // Prefer the ephemeral in-memory frame: it exists even when disk dedup dropped/duplicated it.
+    if (typeof ctx.currentFrameDataUrl === "string" && ctx.currentFrameDataUrl.length > 0) {
+      return ctx.currentFrameDataUrl;
+    }
+    const rel =
+      ctx.observation.fullPngRelPath ??
+      ctx.observation.screenshotRelPath ??
+      ctx.observation.canonicalScreenshotRelPath;
     if (!rel) return null;
     try {
       const full = safeJoin(ctx.runDir, rel);
@@ -97,12 +143,34 @@ export class ExplorePolicy implements PlayPolicy {
       };
     }
 
+    const mode: ObservationMode = this.observationMode ?? ctx.observationMode ?? "visual-only";
+    const screenshotDataUrl = this.wantsImage ? this.readScreenshotDataUrl(ctx) : null;
+    const visualUnavailable = this.wantsImage && screenshotDataUrl === null;
+    const baseFindings: ProposedFinding[] = [];
+    if (visualUnavailable) {
+      baseFindings.push({
+        class: "environment_limited",
+        severity: "P2",
+        confidence: "high",
+        category: "environment",
+        title: "Visual input unavailable",
+        description:
+          "The model provider requires visual input, but no current frame or archived screenshot was available. Visual QA cannot be claimed for this step.",
+        evidenceIds: [ctx.observation.observationId],
+        origin: "model",
+      });
+    }
+    const withLimitationNote = (note: string | undefined): string | undefined => {
+      if (!visualUnavailable) return note;
+      return note ? `${note},visual_input_unavailable` : "visual_input_unavailable";
+    };
+
     const wrappedObservation = wrapUntrustedGameObservation(
       JSON.stringify({
         title: ctx.observation.title,
         url: ctx.observation.url,
         textSummary: ctx.observation.textSummary,
-        probe: ctx.observation.probe,
+        probe: mode === "visual-only" ? null : ctx.observation.probe,
       }),
     );
 
@@ -119,7 +187,7 @@ export class ExplorePolicy implements PlayPolicy {
         url: ctx.observation.url,
         title: ctx.observation.title,
         textSummary: ctx.observation.textSummary,
-        probe: ctx.observation.probe,
+        probe: mode === "visual-only" ? null : ctx.observation.probe,
         viewportCss: ctx.observation.viewportCss,
       },
       memory: {
@@ -128,7 +196,8 @@ export class ExplorePolicy implements PlayPolicy {
         lastSteps: ctx.memory.lastSteps,
         findings: ctx.memory.findings,
       },
-      screenshotDataUrl: this.wantsImage ? this.readScreenshotDataUrl(ctx) : null,
+      screenshotDataUrl,
+      modelBudget: ctx.modelBudget,
     };
 
     // Keep the wrapped observation in the context as a defense-in-depth note.
@@ -162,9 +231,17 @@ export class ExplorePolicy implements PlayPolicy {
       costUsd: decision.usage?.costUsd ?? null,
     };
 
+    const proposedFindings: ProposedFinding[] = [];
+    for (const pf of decision.proposedFindings ?? []) {
+      const mapped = mapProposedFinding(pf, ctx);
+      if (mapped) proposedFindings.push(mapped);
+    }
+
     const lowConfidence =
       typeof decision.confidence === "number" && decision.confidence < 0.25;
     if (plan.length === 0 && !decision.done) {
+      // Low-confidence wait fallbacks are not trustworthy enough to surface findings.
+      const findings = lowConfidence ? baseFindings : [...baseFindings, ...proposedFindings];
       return {
         plan: [
           {
@@ -172,9 +249,12 @@ export class ExplorePolicy implements PlayPolicy {
             description: lowConfidence ? "low confidence fallback wait" : "model fallback wait",
           },
         ],
-        note: rejected.length > 0 ? rejected.join(",") : decision.note ?? "empty_plan_fallback",
+        note: withLimitationNote(
+          rejected.length > 0 ? rejected.join(",") : decision.note ?? "empty_plan_fallback",
+        ),
         source: "explore",
         confidence: decision.confidence,
+        ...(findings.length > 0 ? { findings } : {}),
         modelUsage: usage,
       };
     }
@@ -186,19 +266,22 @@ export class ExplorePolicy implements PlayPolicy {
             description: "low confidence fallback wait",
           },
         ],
-        note: "low_confidence_fallback",
+        note: withLimitationNote("low_confidence_fallback"),
         source: "explore",
         confidence: decision.confidence,
+        ...(baseFindings.length > 0 ? { findings: baseFindings } : {}),
         modelUsage: usage,
       };
     }
 
+    const findings = [...baseFindings, ...proposedFindings];
     return {
       plan,
       done: decision.done === true && plan.length === 0,
-      note: rejected.length > 0 ? rejected.join(",") : decision.note,
+      note: withLimitationNote(rejected.length > 0 ? rejected.join(",") : decision.note),
       source: "explore",
       confidence: decision.confidence,
+      ...(findings.length > 0 ? { findings } : {}),
       modelUsage: usage,
     };
   }

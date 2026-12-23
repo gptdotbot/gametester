@@ -146,7 +146,8 @@ describe("explore policy with model providers", () => {
     const started = ctx.service.startRun({ projectId: ctx.service.listProjects()[0]!.projectId, scenarioId: "explore-mock" });
     const run = await waitForTerminal(ctx.service, started.run.runId, 60000);
     expect(run.state).toBe("completed");
-    expect(run.verdict).toBe("passed");
+    // No terminalPostcondition: a model "done" alone cannot prove the goal.
+    expect(run.verdict).toBe("partial");
     expect(run.stopReason).toBe("goal_completed");
     expect(run.modelCallsCount).toBe(2);
     expect(ctx.requests).toBe(3);

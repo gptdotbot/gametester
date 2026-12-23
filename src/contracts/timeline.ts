@@ -25,6 +25,8 @@ const RunCheckpointEvent = z.object({
   actionsCount: z.number().int().nonnegative(),
   modelCallsCount: z.number().int().nonnegative(),
   artifactBytes: z.number().int().nonnegative(),
+  decisionCount: z.number().int().nonnegative().optional(),
+  attemptCount: z.number().int().nonnegative().optional(),
 });
 
 const RunStoppedEvent = z.object({
@@ -84,6 +86,18 @@ const PageErrorEvent = z.object({
   stack: z.string().nullable().optional(),
 });
 
+const PageCrashEvent = z.object({
+  ...Base,
+  type: z.literal("page.crash"),
+  message: z.string(),
+});
+
+const WebglContextLostEvent = z.object({
+  ...Base,
+  type: z.literal("webgl.context_lost"),
+  count: z.number().int().positive(),
+});
+
 const NetworkNon2xxEvent = z.object({
   ...Base,
   type: z.literal("network.non2xx"),
@@ -126,6 +140,8 @@ export const TimelineEventSchema = z.discriminatedUnion("type", [
   ActionResultEvent,
   ConsoleEvent,
   PageErrorEvent,
+  PageCrashEvent,
+  WebglContextLostEvent,
   NetworkNon2xxEvent,
   NetworkFailedEvent,
   NetworkBlockedEvent,

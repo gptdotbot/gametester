@@ -8,6 +8,8 @@ export type TelemetryEvent = Extract<
     type:
       | "console.event"
       | "page.error"
+      | "page.crash"
+      | "webgl.context_lost"
       | "network.non2xx"
       | "network.failed"
       | "network.blocked_by_policy"
@@ -36,6 +38,19 @@ export class TelemetryCollector {
     page.on("console", (msg) => {
       const level = msg.type();
       const text = sanitizeForLog(msg.text(), 600);
+      // Chromium logs a console error when a request is aborted by our egress
+      // policy (ERR_BLOCKED_BY_CLIENT). Policy-blocked third-party analytics/ad
+      // traffic is not a game error; it is already reported as
+      // network.blocked_by_policy.
+      if (level === "error") {
+        const locationUrl = msg.location()?.url ?? "";
+        if (
+          /ERR_BLOCKED_BY_CLIENT|net::ERR_BLOCKED/i.test(text) ||
+          (locationUrl.length > 0 && this.blockedUrls.has(locationUrl))
+        ) {
+          return;
+        }
+      }
       this.push({ type: "console.event", level, text });
     });
     page.on("pageerror", (err) => {
@@ -44,6 +59,9 @@ export class TelemetryCollector {
         message: sanitizeForLog(err.message ?? String(err), 600),
         stack: err.stack ? redactText(err.stack).slice(0, 1500) : null,
       });
+    });
+    page.on("crash", () => {
+      this.push({ type: "page.crash", message: "page crashed" });
     });
     page.on("response", (res) => {
       const status = res.status();

@@ -67,4 +67,57 @@ describe("evidence validator", () => {
     const result = validateFindings([finding({ evidenceIds: ["seq:99"] })], universe);
     expect(result.findings[0]!.class).toBe("hypothesis");
   });
+
+  it("requires cited observations to appear in the timeline when that map is provided", () => {
+    const result = validateFindings([finding({ evidenceIds: ["obs_000001"] })], {
+      ...universe,
+      timelineObservationIds: new Set(["obs_000002"]),
+    });
+    expect(result.findings[0]!.class).toBe("hypothesis");
+  });
+
+  it("downgrades unregistered artifacts when artifact metadata is provided", () => {
+    const result = validateFindings([finding({ evidenceIds: ["art_abcd1234"] })], {
+      ...universe,
+      artifacts: new Map([["art_abcd1234", { relPath: "shots/a.jpg", registered: false }]]),
+    });
+    expect(result.findings[0]!.class).toBe("hypothesis");
+  });
+
+  it("downgrades an artifact not linked to any observation frame", () => {
+    const result = validateFindings([finding({ evidenceIds: ["obs_000001", "art_abcd1234"] })], {
+      ...universe,
+      artifacts: new Map([["art_abcd1234", { relPath: "shots/a.jpg", registered: true }]]),
+      observationArtifacts: new Map([["obs_000001", new Set<string>()]]),
+    });
+    expect(result.findings[0]!.class).toBe("hypothesis");
+  });
+
+  it("downgrades an artifact linked to a different observation than the cited one", () => {
+    const result = validateFindings([finding({ evidenceIds: ["obs_000001", "art_abcd1234"] })], {
+      ...universe,
+      artifacts: new Map([["art_abcd1234", { relPath: "shots/a.jpg", registered: true }]]),
+      observationArtifacts: new Map([["obs_000002", new Set(["art_abcd1234"])]]),
+    });
+    expect(result.findings[0]!.class).toBe("hypothesis");
+  });
+
+  it("keeps an artifact linked to a cited observation via captured artifactId", () => {
+    const result = validateFindings([finding({ evidenceIds: ["obs_000001", "art_abcd1234"] })], {
+      ...universe,
+      artifacts: new Map([["art_abcd1234", { relPath: "shots/a.jpg", registered: true }]]),
+      observationArtifacts: new Map([["obs_000001", new Set(["art_abcd1234"])]]),
+    });
+    expect(result.findings[0]!.class).toBe("confirmed");
+  });
+
+  it("keeps an artifact linked to a cited observation via matching screenshot relPath", () => {
+    const result = validateFindings([finding({ evidenceIds: ["obs_000001", "art_abcd1234"] })], {
+      ...universe,
+      artifacts: new Map([["art_abcd1234", { relPath: "shots/a.jpg", registered: true }]]),
+      observationArtifacts: new Map([["obs_000001", new Set<string>()]]),
+      observationScreenshotRelPaths: new Map([["obs_000001", new Set(["shots/a.jpg"])]]),
+    });
+    expect(result.findings[0]!.class).toBe("confirmed");
+  });
 });

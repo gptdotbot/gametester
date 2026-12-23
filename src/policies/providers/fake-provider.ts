@@ -17,12 +17,16 @@ function probeString(probe: unknown, key: string): string | null {
 }
 
 /**
- * Offline deterministic provider for CI. It only uses the fixture's read-only
- * probe hint as data, validates it through the ActionSpec schema, and falls
- * back to safe deterministic inputs. Never navigates.
+ * Offline deterministic CI/fixture provider. It only uses the fixture's
+ * read-only probe hint as data, validates it through the ActionSpec schema,
+ * and falls back to safe deterministic inputs. It is not a real model and
+ * must never be presented as one; reports label it as a fixture provider.
+ * Never navigates.
  */
 export class FakeProvider implements ModelProvider {
   readonly name = "fake";
+  readonly label = "CI fixture provider (deterministic, offline; not a real model)";
+  readonly fixtureProvider = true;
   readonly wantsImage = false;
 
   constructor(private readonly scripted?: ActionSpec[]) {}

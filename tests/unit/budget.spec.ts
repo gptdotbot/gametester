@@ -53,6 +53,20 @@ describe("BudgetTracker", () => {
     expect(tracker.remainingModelCalls()).toBe(0);
   });
 
+  it("keeps model attempt budget errors distinct when maxActions is exhausted", () => {
+    const { tracker } = makeTracker({ maxActions: 1, maxModelCalls: 2 });
+    tracker.recordAction();
+    const result = tracker.tryConsumeModelAttempt();
+    expect(result).toEqual({ ok: true });
+    tracker.recordAttempt();
+    const exhausted = tracker.tryConsumeModelAttempt();
+    expect(exhausted).toEqual({
+      ok: false,
+      reason: "budget_limit",
+      detail: "model calls (decisions=0, attempts=2) >= maxModelCalls 2",
+    });
+  });
+
   it("reports time_limit when wall budget is exhausted", () => {
     const { tracker, advance } = makeTracker({ maxWallMs: 500 });
     advance(600);

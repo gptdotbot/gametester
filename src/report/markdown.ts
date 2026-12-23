@@ -17,6 +17,8 @@ export interface ReportMetrics {
   elapsedWallMs: number;
   actionsCount: number;
   modelCallsCount: number;
+  decisionCount?: number;
+  attemptCount?: number;
   artifactBytes: number;
   observations: number;
   consoleEvents: number;
@@ -113,7 +115,13 @@ export function renderReport(input: ReportInput): string {
   lines.push(`- **Target:** ${input.targetType} — ${input.targetUrlRedacted}`);
   lines.push(`- **Build:** ${input.buildDigest ? `SHA-256 \`${input.buildDigest}\`` : "no recorded build manifest (remote URL)"}`);
   lines.push(`- **Preset:** ${preset.id} (maxWallMs=${preset.maxWallMs}, maxActions=${preset.maxActions}, maxModelCalls=${preset.maxModelCalls}, maxArtifactBytes=${preset.maxArtifactBytes}, maxIdleMs=${preset.maxIdleMs})`);
-  lines.push(`- **Duration:** ${formatDuration(metrics.elapsedWallMs)} | **Actions:** ${metrics.actionsCount} | **Model calls:** ${metrics.modelCallsCount}`);
+  const usageBits = [
+    `**Actions:** ${metrics.actionsCount}`,
+    `**Model calls:** ${metrics.modelCallsCount}`,
+  ];
+  if (metrics.decisionCount !== undefined) usageBits.push(`**Decisions:** ${metrics.decisionCount}`);
+  if (metrics.attemptCount !== undefined) usageBits.push(`**HTTP attempts:** ${metrics.attemptCount}`);
+  lines.push(`- **Duration:** ${formatDuration(metrics.elapsedWallMs)} | ${usageBits.join(" | ")}`);
   lines.push(`- **Started / Finished:** ${run.startedAt ?? "-"} / ${run.finishedAt ?? "-"}`);
   if (run.errorMessage) lines.push(`- **Error:** ${run.errorMessage}`);
   lines.push("");
@@ -122,6 +130,10 @@ export function renderReport(input: ReportInput): string {
   lines.push("");
   lines.push(`- **Goal:** ${scenario.goal ?? "(not defined)"}`);
   lines.push(`- **Policy:** ${run.mode}${metrics.modelProvider ? ` (provider: ${metrics.modelProvider})` : ""}`);
+  lines.push(`- **Observation mode:** ${scenario.observationMode}`);
+  if (scenario.terminalPostcondition) {
+    lines.push(`- **Terminal goal verifier:** ${JSON.stringify(scenario.terminalPostcondition)}`);
+  }
   lines.push(`- **Reload allowed:** ${scenario.allowReload ? "yes" : "no"}`);
   lines.push(`- **Observations:** ${metrics.observations} observation(s) | **Postcondition checks:** ${metrics.postconditionChecks} (failed: ${metrics.postconditionFailures})`);
   lines.push(`- **Evidence:** ${metrics.screenshotsSaved} saved screenshots (dropped: ${metrics.screenshotsDropped}), total artifacts ${formatBytes(metrics.artifactBytes)}`);
@@ -161,6 +173,9 @@ export function renderReport(input: ReportInput): string {
   }
   if (metrics.modelTokens) {
     lines.push(`- Model usage: prompt=${metrics.modelTokens.prompt} tokens, completion=${metrics.modelTokens.completion} tokens, costUsd=${metrics.modelTokens.costUsd === null ? "unknown (null)" : metrics.modelTokens.costUsd}`);
+  }
+  if (metrics.decisionCount !== undefined || metrics.attemptCount !== undefined) {
+    lines.push(`- Model budget accounting: decisions=${metrics.decisionCount ?? 0}, httpAttempts=${metrics.attemptCount ?? 0}`);
   }
   lines.push("");
   lines.push("### Technical findings");

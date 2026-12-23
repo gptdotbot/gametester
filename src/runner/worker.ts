@@ -87,13 +87,17 @@ export function startWorker(options: WorkerOptions = {}): WorkerHandle {
 
         log(`claimed run ${run.runId} (${run.projectId}/${run.scenarioId}, profile=${run.profileId})`);
         try {
-          const { parsed, baseDir } = service.loadProject(run.projectId);
+          const snapshot = store.getRunSnapshot(run.runId);
+          if (!snapshot) {
+            throw new Error(
+              `Run snapshot missing for ${run.runId}; refusing to execute from the live project registry`,
+            );
+          }
           const result = await executeRun({
             runId: run.runId,
             store,
             dataDir: service.dataDir,
-            manifest: parsed.manifest,
-            manifestBaseDir: baseDir,
+            snapshot,
             workerOwner: workerId,
             leaseGeneration: run.leaseGeneration,
             leaseTtlMs,

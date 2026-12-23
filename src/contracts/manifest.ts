@@ -36,9 +36,17 @@ export const ProfileSchema = z
     isMobile: z.boolean().default(false),
     hasTouch: z.boolean().default(false),
     userAgent: z.string().min(1).optional(),
+    /** Browser locale used for the context (default en-US). */
+    locale: z.string().min(2).max(35).default("en-US"),
+    /** Launch Chromium with --mute-audio (default true; opt out explicitly). */
+    audioMuted: z.boolean().default(true),
   })
   .strict();
 export type Profile = z.infer<typeof ProfileSchema>;
+
+export const OBSERVATION_MODES = ["visual-only", "assisted-readonly", "fixture"] as const;
+export const ObservationModeSchema = z.enum(OBSERVATION_MODES);
+export type ObservationMode = z.infer<typeof ObservationModeSchema>;
 
 export const PresetSchema = z
   .object({
@@ -150,6 +158,14 @@ export const ScenarioSchema = z
     route: z.string().min(1).optional(),
     steps: z.array(RouteStepSchema).min(1).optional(),
     seed: z.number().int().optional(),
+    /**
+     * What the model may observe: visual-only (default) never exposes
+     * __GAME_QA_PROBE__; assisted-readonly exposes a sanitized read-only probe;
+     * fixture exposes fixture hints/self-reports for deterministic CI runs.
+     */
+    observationMode: ObservationModeSchema.default("visual-only"),
+    /** Independent terminal goal verifier evaluated after the policy reports done. */
+    terminalPostcondition: PostconditionSchema.optional(),
   })
   .strict();
 export type Scenario = z.infer<typeof ScenarioSchema>;
@@ -189,6 +205,8 @@ export const BUILTIN_PROFILES: readonly Profile[] = [
     deviceScaleFactor: 1,
     isMobile: false,
     hasTouch: false,
+    locale: "en-US",
+    audioMuted: true,
   },
   {
     id: "mobile-portrait",
@@ -196,6 +214,8 @@ export const BUILTIN_PROFILES: readonly Profile[] = [
     deviceScaleFactor: 3,
     isMobile: true,
     hasTouch: true,
+    locale: "en-US",
+    audioMuted: true,
   },
   {
     id: "mobile-narrow",
@@ -203,6 +223,8 @@ export const BUILTIN_PROFILES: readonly Profile[] = [
     deviceScaleFactor: 2,
     isMobile: true,
     hasTouch: true,
+    locale: "en-US",
+    audioMuted: true,
   },
 ];
 

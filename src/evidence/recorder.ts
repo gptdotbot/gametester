@@ -1,9 +1,24 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
 import type { TimelineEvent, TimelineEventInput } from "../contracts/timeline.js";
-import { writeFileAtomic } from "../util/atomic-file.js";
+
+async function renameOverwrite(tmp: string, dest: string): Promise<void> {
+  try {
+    await fs.promises.rename(tmp, dest);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (process.platform === "win32" && (code === "EPERM" || code === "EEXIST" || code === "EACCES")) {
+      await fs.promises.rm(dest, { force: true });
+      await fs.promises.rename(tmp, dest);
+      return;
+    }
+    throw err;
+  }
+}
 
 export interface FinalizedTimeline {
   relPath: string;
@@ -21,14 +36,20 @@ export class TimelineRecorder {
   private seq = 0;
   private readonly startMono = performance.now();
   private lastTMs = 0;
+  private bytesWritten = 0;
+  private readonly maxBytes: number;
+  truncated = false;
+  droppedEvents = 0;
   readonly filePath: string;
 
   constructor(
     private readonly runId: string,
     private readonly runDir: string,
+    options: { maxBytes?: number } = {},
   ) {
     fs.mkdirSync(runDir, { recursive: true });
     this.filePath = path.join(runDir, "timeline.jsonl");
+    this.maxBytes = options.maxBytes ?? 16 * 1024 * 1024;
     this.fd = fs.openSync(this.filePath, "a");
   }
 
@@ -39,12 +60,21 @@ export class TimelineRecorder {
     const event = {
       schemaVersion: 1,
       runId: this.runId,
-      seq: this.seq++,
+      seq: this.seq,
       tMs,
       utc: new Date().toISOString(),
       ...input,
     } as TimelineEvent;
-    fs.writeSync(this.fd, `${JSON.stringify(event)}\n`);
+    const line = `${JSON.stringify(event)}\n`;
+    const lineBytes = Buffer.byteLength(line, "utf8");
+    if (this.bytesWritten + lineBytes > this.maxBytes) {
+      this.truncated = true;
+      this.droppedEvents++;
+      return event;
+    }
+    fs.writeSync(this.fd, line);
+    this.bytesWritten += lineBytes;
+    this.seq++;
     return event;
   }
 
@@ -56,21 +86,39 @@ export class TimelineRecorder {
     return this.seq - 1;
   }
 
-  finalize(): FinalizedTimeline {
+  async finalize(): Promise<FinalizedTimeline> {
     if (this.fd !== null) {
       fs.closeSync(this.fd);
       this.fd = null;
     }
-    const raw = fs.existsSync(this.filePath) ? fs.readFileSync(this.filePath) : Buffer.alloc(0);
-    const gz = zlib.gzipSync(raw);
     const gzAbs = path.join(this.runDir, "timeline.jsonl.gz");
-    writeFileAtomic(gzAbs, gz);
-    if (fs.existsSync(this.filePath)) fs.unlinkSync(this.filePath);
+    const tmpAbs = `${gzAbs}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
+    let bytes = 0;
+    const hash = crypto.createHash("sha256");
+    const source = fs.existsSync(this.filePath)
+      ? fs.createReadStream(this.filePath)
+      : Readable.from([]);
+    const counter = new Transform({
+      transform(chunk, _encoding, callback) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        bytes += buf.byteLength;
+        hash.update(buf);
+        callback(null, buf);
+      },
+    });
+    try {
+      await pipeline(source, zlib.createGzip(), counter, fs.createWriteStream(tmpAbs));
+      await renameOverwrite(tmpAbs, gzAbs);
+    } catch (err) {
+      await fs.promises.rm(tmpAbs, { force: true }).catch(() => {});
+      throw err;
+    }
+    if (fs.existsSync(this.filePath)) await fs.promises.unlink(this.filePath);
     return {
       relPath: "timeline.jsonl.gz",
       absPath: gzAbs,
-      bytes: gz.byteLength,
-      sha256: crypto.createHash("sha256").update(gz).digest("hex"),
+      bytes,
+      sha256: hash.digest("hex"),
       eventCount: this.seq,
     };
   }

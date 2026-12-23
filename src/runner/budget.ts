@@ -10,6 +10,8 @@ export interface BudgetSnapshot {
   elapsedWallMs: number;
   actionsCount: number;
   modelCallsCount: number;
+  decisionCount: number;
+  attemptCount: number;
   artifactBytes: number;
   idleMs: number;
 }
@@ -34,6 +36,8 @@ export class BudgetTracker {
   private lastActivityAt: number;
   private actionsCount = 0;
   private modelCallsCount = 0;
+  private decisionCount = 0;
+  private attemptCount = 0;
   private artifactBytes = 0;
 
   constructor(
@@ -54,9 +58,57 @@ export class BudgetTracker {
     this.touch();
   }
 
+  /** Legacy helper: one model call = one decision and one attempt. */
   recordModelCall(count = 1): void {
     this.modelCallsCount += count;
+    this.decisionCount += count;
+    this.attemptCount += count;
     this.touch();
+  }
+
+  /** Records one model decision (plan/done response), independent of HTTP retries. */
+  recordDecision(count = 1): void {
+    this.decisionCount += count;
+    this.modelCallsCount = this.decisionCount;
+    this.touch();
+  }
+
+  /** Records one real HTTP attempt (including 429/5xx retries). */
+  recordAttempt(count = 1): void {
+    this.attemptCount += count;
+    this.touch();
+  }
+
+  /**
+   * Checks the global budget and records one HTTP attempt atomically. Providers
+   * call this BEFORE every fetch so retries cannot exceed maxModelCalls.
+   */
+  tryConsumeModelAttempt(): BudgetCheck {
+    const check = this.checkModelBudget();
+    if (!check.ok) return check;
+    this.recordAttempt();
+    return { ok: true };
+  }
+
+  /** Checks only the wall-time and model-call budgets before an HTTP attempt. */
+  checkModelBudget(): BudgetCheck {
+    const elapsed = this.elapsedWallMs();
+    if (elapsed >= this.config.maxWallMs) {
+      return {
+        ok: false,
+        reason: "time_limit",
+        detail: `wall time ${elapsed}ms >= maxWallMs ${this.config.maxWallMs}ms`,
+      };
+    }
+    const usedModel = Math.max(this.decisionCount, this.attemptCount);
+    if (this.config.maxModelCalls > 0 && usedModel >= this.config.maxModelCalls) {
+      return {
+        ok: false,
+        reason: "budget_limit",
+        detail: `model calls (decisions=${this.decisionCount}, attempts=${this.attemptCount}) >= maxModelCalls ${this.config.maxModelCalls}`,
+      };
+    }
+    return { ok: true };
   }
 
   recordArtifactBytes(bytes: number): void {
@@ -77,15 +129,25 @@ export class BudgetTracker {
       elapsedWallMs: this.elapsedWallMs(),
       actionsCount: this.actionsCount,
       modelCallsCount: this.modelCallsCount,
+      decisionCount: this.decisionCount,
+      attemptCount: this.attemptCount,
       artifactBytes: this.artifactBytes,
       idleMs: this.idleMs(),
     };
   }
 
-  get counts(): { actionsCount: number; modelCallsCount: number; artifactBytes: number } {
+  get counts(): {
+    actionsCount: number;
+    modelCallsCount: number;
+    decisionCount: number;
+    attemptCount: number;
+    artifactBytes: number;
+  } {
     return {
       actionsCount: this.actionsCount,
       modelCallsCount: this.modelCallsCount,
+      decisionCount: this.decisionCount,
+      attemptCount: this.attemptCount,
       artifactBytes: this.artifactBytes,
     };
   }
@@ -95,7 +157,7 @@ export class BudgetTracker {
   }
 
   remainingModelCalls(): number {
-    return Math.max(0, this.config.maxModelCalls - this.modelCallsCount);
+    return Math.max(0, this.config.maxModelCalls - Math.max(this.decisionCount, this.attemptCount));
   }
 
   check(): BudgetCheck {
@@ -114,11 +176,12 @@ export class BudgetTracker {
         detail: `actions ${this.actionsCount} >= maxActions ${this.config.maxActions}`,
       };
     }
-    if (this.config.maxModelCalls > 0 && this.modelCallsCount >= this.config.maxModelCalls) {
+    const usedModel = Math.max(this.decisionCount, this.attemptCount);
+    if (this.config.maxModelCalls > 0 && usedModel >= this.config.maxModelCalls) {
       return {
         ok: false,
         reason: "budget_limit",
-        detail: `model calls ${this.modelCallsCount} >= maxModelCalls ${this.config.maxModelCalls}`,
+        detail: `model calls (decisions=${this.decisionCount}, attempts=${this.attemptCount}) >= maxModelCalls ${this.config.maxModelCalls}`,
       };
     }
     if (this.artifactBytes >= this.config.maxArtifactBytes) {

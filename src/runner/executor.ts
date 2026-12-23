@@ -15,16 +15,10 @@ import type {
   FindingClass,
   Severity,
 } from "../contracts/finding.js";
-import {
-  BUILTIN_PRESETS,
-  BUILTIN_PROFILES,
-  type Manifest,
-  type Preset,
-  type Profile,
-  type Scenario,
-} from "../contracts/manifest.js";
+import type { Manifest, RouteStep, Scenario } from "../contracts/manifest.js";
 import type { Observation, Postcondition } from "../contracts/observation.js";
 import type { Run, RunState, StopReason, Verdict } from "../contracts/run.js";
+import type { RunSnapshot } from "../contracts/snapshot.js";
 import { isTerminalState } from "../contracts/run.js";
 import { ChromiumDriver } from "../drivers/chromium/chromium-driver.js";
 import { hammingDistance } from "../evidence/screenshots.js";
@@ -36,7 +30,13 @@ import {
 } from "../drivers/driver.js";
 import type { PerfSamplePayload } from "../drivers/chromium/telemetry.js";
 import { ExplorePolicy } from "../policies/explore-policy.js";
-import type { PlayPolicy, PolicyContext, PolicyDecision, PolicyMemory } from "../policies/policy.js";
+import type {
+  PlayPolicy,
+  PolicyContext,
+  PolicyDecision,
+  PolicyMemory,
+  ProposedFinding,
+} from "../policies/policy.js";
 import { emptyMemory } from "../policies/policy.js";
 import { FakeProvider } from "../policies/providers/fake-provider.js";
 import { OpenAICompatProvider } from "../policies/providers/openai-compat.js";
@@ -47,7 +47,7 @@ import { validateFindings } from "../report/validator.js";
 import { TOOL_VERSION, sha256Buffer, writeFileAtomic, writeRunExports } from "../report/exporter.js";
 import { resolveTarget, type ResolvedTarget } from "../target/resolver.js";
 import { safeJoin } from "../security/paths.js";
-import { redactUrl } from "../security/redaction.js";
+import { redactUrl, sanitizeForLog } from "../security/redaction.js";
 import { isActionAllowedByScenario } from "../security/policy.js";
 import { BudgetTracker, type BudgetStopReason } from "./budget.js";
 import type { ArtifactKind, ArtifactRecord, RunStore } from "./store.js";
@@ -57,8 +57,7 @@ export interface ExecuteRunInput {
   runId: string;
   store: RunStore;
   dataDir: string;
-  manifest: Manifest;
-  manifestBaseDir: string;
+  snapshot: RunSnapshot;
   workerOwner: string;
   leaseGeneration: number;
   leaseTtlMs?: number;
@@ -139,13 +138,40 @@ function buildProvider(manifest: Manifest): ModelProvider {
   });
 }
 
-function buildPolicy(scenario: Scenario, manifest: Manifest, baseDir: string): PlayPolicy {
+function buildPolicy(
+  scenario: Scenario,
+  manifest: Manifest,
+  routeSteps: RouteStep[] | null,
+  baseDir: string,
+): PlayPolicy {
   if (scenario.mode === "explore") {
-    return new ExplorePolicy({ provider: buildProvider(manifest) });
+    return new ExplorePolicy({
+      provider: buildProvider(manifest),
+      observationMode: scenario.observationMode,
+    });
   }
-  const steps = resolveScenarioSteps(scenario, baseDir);
+  const steps = routeSteps ?? resolveScenarioSteps(scenario, baseDir);
   if (scenario.mode === "smoke") return new SmokePolicy(steps);
   return new ReplayPolicy(steps);
+}
+
+function lastRoutePostcondition(steps: RouteStep[]): Postcondition | undefined {
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const pc = steps[i]?.postcondition;
+    if (pc) return pc;
+  }
+  return undefined;
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  const { promise: timeoutPromise, resolve } = Promise.withResolvers<null>();
+  const timer = setTimeout(() => resolve(null), ms);
+  timer.unref?.();
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function postconditionFinding(
@@ -153,7 +179,7 @@ function postconditionFinding(
   scenario: Scenario,
   pc: Postcondition,
   detail: string,
-  spec: ActionSpec,
+  spec: ActionSpec | null,
   evidenceIds: string[],
 ): Finding {
   const category: FindingCategory =
@@ -166,6 +192,7 @@ function postconditionFinding(
         : pc.type === "probe"
           ? `Expected state not met: probe.${pc.path}`
           : `Postcondition failed: ${pc.type}`;
+  const actionText = spec ? `Action: ${JSON.stringify(spec)}.` : "Evaluated as the terminal goal verifier.";
   return {
     findingId: newFindingId(),
     runId,
@@ -174,9 +201,9 @@ function postconditionFinding(
     confidence: "medium",
     category,
     title,
-    description: `${detail}. Action: ${JSON.stringify(spec)}.`,
+    description: `${detail}. ${actionText}`,
     evidenceIds,
-    reproduction: `scenario=${scenario.id}; action=${JSON.stringify(spec)}; postcondition=${JSON.stringify(pc)}`,
+    reproduction: `scenario=${scenario.id}; action=${spec ? JSON.stringify(spec) : "terminal-verifier"}; postcondition=${JSON.stringify(pc)}`,
     validationNote: null,
     createdAt: new Date().toISOString(),
   };
@@ -207,19 +234,16 @@ function summarizePerf(samples: PerfSamplePayload[]): PerfSummary | null {
 }
 
 export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResult> {
-  const { runId, store, dataDir, manifest, manifestBaseDir, workerOwner, leaseGeneration } = input;
+  const { runId, store, dataDir, snapshot, workerOwner, leaseGeneration } = input;
   const leaseTtlMs = input.leaseTtlMs ?? 5000;
   const cancelPollMs = input.cancelPollMs ?? 150;
   const fence = { owner: workerOwner, generation: leaseGeneration };
 
+  const { manifest, target, scenario, profile, preset } = snapshot;
+  const allowReload = snapshot.permissions.allowReload;
+  // Snapshot target/route paths are normalized absolute paths at start_run; dataDir is only a fallback base.
+  const manifestBaseDir = dataDir;
   const run = store.requireRun(runId);
-  const scenario = manifest.scenarios.find((s) => s.id === run.scenarioId);
-  const target = manifest.targets.find((t) => t.id === run.targetId);
-  const profile = [...BUILTIN_PROFILES, ...manifest.profiles].find((p) => p.id === run.profileId);
-  const preset = [...BUILTIN_PRESETS, ...manifest.presets].find((p) => p.id === run.presetId);
-  if (!scenario || !target || !profile || !preset) {
-    throw new Error("Run references missing scenario/target/profile/preset in manifest");
-  }
 
   const runDir = path.join(dataDir, "runs", runId);
   fs.mkdirSync(runDir, { recursive: true });
@@ -253,9 +277,20 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
   const timeline = new TimelineRecorder(runId, runDir);
   const memory: PolicyMemory = emptyMemory(scenario.goal ?? `${scenario.mode} playtest of ${scenario.id}`);
   const findings: Finding[] = [];
-  const pendingFailures: Array<{ finding: Finding; signature: string; resolved: boolean }> = [];
+  const pendingFailures: Array<{
+    finding: Finding;
+    signature: string;
+    resolved: boolean;
+    failureCount: number;
+    pcType: Postcondition["type"];
+  }> = [];
   const seenVisualIssues = new Set<string>();
+  const seenTelemetryFindings = new Set<string>();
+  const seenProposedFindings = new Set<string>();
   const observationIds = new Set<string>();
+  const timelineObservationIds = new Set<string>();
+  const observationArtifacts = new Map<string, Set<string>>();
+  const observationScreenshotRelPaths = new Map<string, Set<string>>();
   const artifactIds = new Set<string>();
   const artifactsByRel = new Map<string, ArtifactRecord>();
   const perfSamples: PerfSamplePayload[] = [];
@@ -263,10 +298,14 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
     consoleEvents: 0,
     consoleErrors: 0,
     pageErrors: 0,
+    pageCrashes: 0,
+    webglContextLost: 0,
+    criticalResourceFailures: 0,
     networkNon2xx: 0,
     networkFailed: 0,
     networkBlockedByPolicy: 0,
   };
+  let lastWebglContextLost = 0;
   const modelTokens = {
     prompt: 0,
     completion: 0,
@@ -319,6 +358,11 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
   let stuckHit = false;
   let budgetStop: BudgetStopReason | null = null;
   let stopReason: StopReason = "goal_completed";
+  let deadlineHit = false;
+  let buildChanged = false;
+  let buildChangedMessage: string | null = null;
+  let resolvedSteps: RouteStep[] = [];
+  let verifiedTerminal: boolean | null = null;
   let finalRun: Run | null = null;
   let validatedFindings: Finding[] = [];
   let finalMetrics: ReportMetrics | null = null;
@@ -327,6 +371,29 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
   let targetUrlForReport: string =
     target.type === "static-dir" ? `static-dir:${target.dir}` : redactUrl(target.url);
   let buildDigest: string | null = null;
+
+  const deadlineTimer = setTimeout(() => {
+    deadlineHit = true;
+    abortController.abort();
+  }, preset.maxWallMs);
+  deadlineTimer.unref?.();
+
+  const markAborted = (): StopReason => {
+    if (deadlineHit) {
+      budgetStop = "time_limit";
+      stopReason = "time_limit";
+      return "time_limit";
+    }
+    cancelHit = true;
+    const reason: StopReason = leaseLost ? "worker_lost" : "user_cancel";
+    stopReason = reason;
+    return reason;
+  };
+
+  const memoryScreen = (obs: Observation): string =>
+    scenario.observationMode === "visual-only"
+      ? obs.title
+      : (screenFromProbe(obs.probe) ?? obs.title);
 
   const registerFile = (relPath: string, kind: ArtifactKind, mime: string): ArtifactRecord => {
     const existing = artifactsByRel.get(relPath);
@@ -350,28 +417,152 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
     return rec;
   };
 
+  const telemetryEvidence = (seq: number, written: boolean): string[] => {
+    if (currentObs && observationIds.has(currentObs.observationId)) return [currentObs.observationId];
+    return written ? [`seq:${seq}`] : [];
+  };
+
+  const isAllowlistedOrigin = (rawUrl: string): boolean => {
+    if (!resolvedTarget) return false;
+    try {
+      return resolvedTarget.egress.allowedOrigins.includes(new URL(rawUrl).origin);
+    } catch {
+      return false;
+    }
+  };
+
+  const recordWebglContextLost = (count: number, evidenceIds: string[]): void => {
+    if (count <= lastWebglContextLost) return;
+    lastWebglContextLost = count;
+    telemetryCounts.webglContextLost = Math.max(telemetryCounts.webglContextLost, count);
+    if (seenTelemetryFindings.has("webgl_context_lost")) return;
+    seenTelemetryFindings.add("webgl_context_lost");
+    findings.push({
+      findingId: newFindingId(),
+      runId,
+      class: "confirmed",
+      severity: "P1",
+      confidence: "high",
+      category: "technical",
+      title: `WebGL context lost (contextLost=${count})`,
+      description: `The WebGL rendering context was lost during the run (contextLost=${count}).`,
+      evidenceIds,
+      reproduction: `scenario=${scenario.id}; contextLost=${count}`,
+      validationNote: "Confirmed from WebGL context-lost telemetry.",
+      createdAt: new Date().toISOString(),
+    });
+  };
+
   const drainTelemetry = (): void => {
     if (!driver) return;
     for (const ev of driver.drainTelemetry()) {
-      timeline.append(ev);
+      const safeEvent = ev.type === "page.error"
+        ? { ...ev, message: sanitizeForLog(ev.message).replace(/https?:\/\/[^\s"'<>]+/g, (url) => redactUrl(url)) }
+        : ev;
+      const appended = timeline.append(safeEvent);
+      const evidenceIds = telemetryEvidence(appended.seq, appended.seq < timeline.eventCount);
       switch (ev.type) {
         case "console.event":
           telemetryCounts.consoleEvents++;
           if (ev.level === "error") telemetryCounts.consoleErrors++;
           break;
-        case "page.error":
+        case "page.error": {
           telemetryCounts.pageErrors++;
+          const message = sanitizeForLog(ev.message).replace(/https?:\/\/[^\s"'<>]+/g, (url) => redactUrl(url));
+          const key = `page.error:${message}`;
+          if (seenTelemetryFindings.has(key)) break;
+          seenTelemetryFindings.add(key);
+          findings.push({
+            findingId: newFindingId(),
+            runId,
+            class: "confirmed",
+            severity: "P1",
+            confidence: "high",
+            category: "technical",
+            title: sanitizeForLog(`Uncaught JavaScript error: ${message}`, 300),
+            description: sanitizeForLog(`The page threw an uncaught JavaScript error: ${message}`, 1000),
+            evidenceIds,
+            reproduction: sanitizeForLog(`scenario=${scenario.id}; page.error=${message}`, 500),
+            validationNote: "Confirmed from uncaught page error telemetry.",
+            createdAt: new Date().toISOString(),
+          });
           break;
-        case "network.non2xx":
+        }
+        case "page.crash": {
+          telemetryCounts.pageCrashes++;
+          const key = "page.crash";
+          if (seenTelemetryFindings.has(key)) break;
+          seenTelemetryFindings.add(key);
+          findings.push({
+            findingId: newFindingId(),
+            runId,
+            class: "confirmed",
+            severity: "P1",
+            confidence: "high",
+            category: "technical",
+            title: `Page crashed: ${ev.message}`,
+            description: `The browser page crashed during the run: ${ev.message}`,
+            evidenceIds,
+            reproduction: `scenario=${scenario.id}; page.crash=${ev.message}`,
+            validationNote: "Confirmed from page crash telemetry.",
+            createdAt: new Date().toISOString(),
+          });
+          break;
+        }
+        case "webgl.context_lost":
+          recordWebglContextLost(ev.count, evidenceIds);
+          break;
+        case "network.non2xx": {
           telemetryCounts.networkNon2xx++;
+          if (!isAllowlistedOrigin(ev.url)) break;
+          const key = `network.non2xx:${ev.url}:${ev.status}`;
+          if (seenTelemetryFindings.has(key)) break;
+          seenTelemetryFindings.add(key);
+          telemetryCounts.criticalResourceFailures++;
+          findings.push({
+            findingId: newFindingId(),
+            runId,
+            class: "confirmed",
+            severity: "P2",
+            confidence: "high",
+            category: "technical",
+            title: `Critical game resource failed: HTTP ${ev.status} ${ev.url}`,
+            description: `A first-party game resource returned HTTP ${ev.status}: ${ev.url}`,
+            evidenceIds,
+            reproduction: `scenario=${scenario.id}; url=${ev.url}; status=${ev.status}`,
+            validationNote: "Confirmed from first-party network telemetry.",
+            createdAt: new Date().toISOString(),
+          });
           break;
-        case "network.failed":
+        }
+        case "network.failed": {
           telemetryCounts.networkFailed++;
+          if (!isAllowlistedOrigin(ev.url)) break;
+          const key = `network.failed:${ev.url}:${ev.failure}`;
+          if (seenTelemetryFindings.has(key)) break;
+          seenTelemetryFindings.add(key);
+          telemetryCounts.criticalResourceFailures++;
+          findings.push({
+            findingId: newFindingId(),
+            runId,
+            class: "confirmed",
+            severity: "P2",
+            confidence: "high",
+            category: "technical",
+            title: `Critical game resource request failed: ${ev.url}`,
+            description: `A first-party game resource request failed (${ev.failure}): ${ev.url}`,
+            evidenceIds,
+            reproduction: `scenario=${scenario.id}; url=${ev.url}; failure=${ev.failure}`,
+            validationNote: "Confirmed from first-party network telemetry.",
+            createdAt: new Date().toISOString(),
+          });
           break;
+        }
         case "network.blocked_by_policy":
           telemetryCounts.networkBlockedByPolicy++;
           break;
         case "perf.sample":
+          recordWebglContextLost(ev.webglContextLost, evidenceIds);
           break;
       }
     }
@@ -379,6 +570,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
 
   const recordObservation = (obs: Observation): void => {
     observationIds.add(obs.observationId);
+    timelineObservationIds.add(obs.observationId);
     observationsCount++;
     let thumbArt: ArtifactRecord | null = null;
     if (obs.screenshotRelPath) {
@@ -387,6 +579,13 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
     if (obs.fullPngRelPath) {
       registerFile(obs.fullPngRelPath, "issue_png", "image/png");
     }
+    if (thumbArt) {
+      observationArtifacts.set(obs.observationId, new Set([thumbArt.artifactId]));
+    }
+    const shotRels = new Set<string>();
+    if (obs.screenshotRelPath) shotRels.add(obs.screenshotRelPath);
+    if (obs.canonicalScreenshotRelPath) shotRels.add(obs.canonicalScreenshotRelPath);
+    if (shotRels.size > 0) observationScreenshotRelPaths.set(obs.observationId, shotRels);
     timeline.append({
       type: "observation.captured",
       observationId: obs.observationId,
@@ -394,7 +593,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       viewportCss: obs.viewportCss,
       imagePixels: obs.imagePixels,
       visualHash: obs.visualHash,
-      duplicateOfPrevious: obs.screenshotRelPath === null,
+      duplicateOfPrevious: obs.duplicateOfPrevious ?? obs.screenshotRelPath === null,
     });
     for (const issue of visualIssuesFromProbe(obs.probe)) {
       if (seenVisualIssues.has(issue.title)) continue;
@@ -414,7 +613,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         description: issue.description ?? "In-game visual issue requiring visual review.",
         evidenceIds: [obs.observationId],
         reproduction: `scenario=${scenario.id}; observation=${obs.observationId}`,
-        validationNote: "Automated visual review candidate (UX_review); not classified as a logic bug.",
+        validationNote: `Fixture self-report from probe.visualIssues (fixture-provided, not model-generated): ${issue.description ?? "In-game visual issue requiring visual review."}`,
         createdAt: new Date().toISOString(),
       });
     }
@@ -425,7 +624,95 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
     const sample = await driver.samplePerf();
     if (!sample) return;
     perfSamples.push(sample);
-    timeline.append(sample);
+    const appended = timeline.append(sample);
+    recordWebglContextLost(
+      sample.webglContextLost,
+      telemetryEvidence(appended.seq, appended.seq < timeline.eventCount),
+    );
+  };
+
+  const ingestProposedFindings = (
+    proposed: ProposedFinding[] | undefined,
+    fallbackObs: Observation | null,
+  ): void => {
+    const validClasses: Record<string, true> = {
+      confirmed: true,
+      observed_once: true,
+      not_reproduced: true,
+      hypothesis: true,
+      harness_error: true,
+      environment_limited: true,
+      UX_review: true,
+    };
+    const validCategories: Record<string, true> = {
+      technical: true,
+      ux: true,
+      environment: true,
+      hypothesis: true,
+    };
+    for (const pf of proposed ?? []) {
+      if (!pf || typeof pf.title !== "string") continue;
+      const title = pf.title.trim().slice(0, 160);
+      if (title.length === 0) continue;
+      const origin = pf.origin === "fixture" ? "fixture" : "model";
+      const key = `${origin}:${title}`;
+      if (seenProposedFindings.has(key)) continue;
+      seenProposedFindings.add(key);
+      const candidates = [
+        ...(Array.isArray(pf.evidenceIds) ? pf.evidenceIds : []),
+        ...(typeof pf.observationId === "string" ? [pf.observationId] : []),
+      ];
+      const evidenceIds: string[] = [];
+      for (const id of candidates) {
+        if (typeof id === "string" && observationIds.has(id) && !evidenceIds.includes(id)) evidenceIds.push(id);
+      }
+      if (evidenceIds.length === 0 && fallbackObs && observationIds.has(fallbackObs.observationId)) {
+        evidenceIds.push(fallbackObs.observationId);
+      }
+      if (evidenceIds.length === 0) continue;
+      const severity: Severity =
+        pf.severity === "P0" || pf.severity === "P1" || pf.severity === "P2" || pf.severity === "P3"
+          ? pf.severity
+          : "P2";
+      const confidence: Confidence =
+        pf.confidence === "high" || pf.confidence === "medium" || pf.confidence === "low"
+          ? pf.confidence
+          : "medium";
+      const description =
+        typeof pf.description === "string" && pf.description.trim().length > 0
+          ? pf.description.slice(0, 600)
+          : title;
+      let findingClass: FindingClass;
+      let category: FindingCategory;
+      let validationNote: string;
+      if (pf.class === "environment_limited") {
+        findingClass = "environment_limited";
+        category = "environment";
+        validationNote = `Model-proposed environment limitation (not independently verified): ${description}`;
+      } else if (origin === "fixture") {
+        findingClass = pf.class && validClasses[pf.class] ? pf.class : "UX_review";
+        category = pf.category && validCategories[pf.category] ? pf.category : "ux";
+        validationNote = `Fixture self-report from probe.visualIssues (fixture-provided, not model-generated): ${description}`;
+      } else {
+        findingClass = "UX_review";
+        category = "ux";
+        validationNote = `Model-proposed visual finding (not independently verified): ${description}`;
+      }
+      findings.push({
+        findingId: newFindingId(),
+        runId,
+        class: findingClass,
+        severity,
+        confidence,
+        category,
+        title,
+        description,
+        evidenceIds,
+        reproduction: pf.reproduction ?? `scenario=${scenario.id}; observation=${evidenceIds[0]}`,
+        validationNote,
+        createdAt: new Date().toISOString(),
+      });
+    }
   };
 
   const execute = async (): Promise<void> => {
@@ -438,11 +725,31 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
     }
     targetTypeForReport = resolvedTarget.type;
     targetUrlForReport = redactUrl(resolvedTarget.url);
-    buildDigest = resolvedTarget.buildManifest?.digest ?? null;
+    buildDigest = resolvedTarget.buildManifest?.digest ?? snapshot.buildDigest ?? null;
+    if (
+      snapshot.buildDigest &&
+      resolvedTarget.buildManifest &&
+      resolvedTarget.buildManifest.digest !== snapshot.buildDigest
+    ) {
+      buildChanged = true;
+      buildChangedMessage = `build_changed: expected ${snapshot.buildDigest}, got ${resolvedTarget.buildManifest.digest}`;
+      stopReason = "harness_error";
+      return;
+    }
 
     try {
-      policy = buildPolicy(scenario, manifest, manifestBaseDir);
-      providerName = policy.name === "explore" ? (manifest.model?.provider ?? "fake") : null;
+      resolvedSteps =
+        scenario.mode === "explore"
+          ? []
+          : (snapshot.routeSteps ?? resolveScenarioSteps(scenario, manifestBaseDir));
+      policy = buildPolicy(scenario, manifest, scenario.mode === "explore" ? null : resolvedSteps, manifestBaseDir);
+      const configuredProvider = manifest.model?.provider ?? "fake";
+      providerName =
+        policy.name === "explore"
+          ? configuredProvider === "fake"
+            ? "fake (CI fixture provider; not a real model)"
+            : configuredProvider
+          : null;
     } catch (err) {
       policyError = err instanceof Error ? err.message : String(err);
       stopReason = "harness_error";
@@ -458,11 +765,11 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       perfSampling: preset.perfSampling,
       perfSampleIntervalMs: preset.perfSampleIntervalMs,
       headless: input.headless ?? true,
-      allowReload: scenario.allowReload,
+      allowReload,
     });
 
     try {
-      await driver.start();
+      await driver.start(abortController.signal);
     } catch (err) {
       if (err instanceof TargetUnreachableError) {
         targetUnreachable = err.message;
@@ -483,17 +790,16 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       presetId: preset.id,
     });
 
-    currentObs = await driver.observe();
+    currentObs = await driver.observe(undefined, abortController.signal);
     recordObservation(currentObs);
-    memory.currentScreen = screenFromProbe(currentObs.probe) ?? currentObs.title;
+    memory.currentScreen = memoryScreen(currentObs);
     memory.knownControls = currentObs.interactiveCount > 0 ? ["interactive elements present"] : [];
     drainTelemetry();
     await sampleAndRecordPerf();
 
     outer: while (true) {
       if (abortController.signal.aborted || store.isCancelRequested(runId)) {
-        cancelHit = true;
-        stopReason = leaseLost ? "worker_lost" : "user_cancel";
+        markAborted();
         break;
       }
       const check = budget.check();
@@ -509,12 +815,15 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         runDir,
         scenario,
         goal: scenario.goal ?? memory.goal,
-        allowReload: scenario.allowReload,
+        allowReload,
         observation: currentObs,
         memory,
         stepIndex: memory.stepIndex,
         remainingActions: budget.remainingActions(),
         maxActions: preset.maxActions,
+        observationMode: scenario.observationMode,
+        currentFrameDataUrl: driver.getLatestFrameDataUrl?.() ?? null,
+        modelBudget: { consumeAttempt: () => budget.tryConsumeModelAttempt() },
       };
 
       let decision: PolicyDecision;
@@ -522,11 +831,15 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         decision = await policy.decide(ctx, abortController.signal);
       } catch (err) {
         if (isAbortError(err) || abortController.signal.aborted) {
-          cancelHit = true;
-          stopReason = leaseLost ? "worker_lost" : "user_cancel";
+          markAborted();
           break;
         }
         if (err instanceof ProviderError) {
+          if (err.code === "budget_exhausted" || err.code === "time_limit") {
+            budgetStop = err.code === "time_limit" ? "time_limit" : "budget_limit";
+            stopReason = budgetStop;
+            break;
+          }
           providerFailure = `${err.code}${err.status ? ` (HTTP ${err.status})` : ""}: ${err.message}`;
           stopReason = "harness_error";
           break;
@@ -534,9 +847,9 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         throw err;
       }
 
-      const modelCalls = decision.modelUsage?.modelCalls ?? (scenario.mode === "explore" ? 1 : 0);
+      const modelCalls = decision.modelUsage?.modelCalls ?? 0;
       if (modelCalls > 0) {
-        budget.recordModelCall(modelCalls);
+        budget.recordDecision(modelCalls);
         const u = decision.modelUsage;
         if (u?.promptTokens) modelTokens.prompt += u.promptTokens;
         if (u?.completionTokens) modelTokens.completion += u.completionTokens;
@@ -545,6 +858,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
           modelTokens.costUsd = (modelTokens.costUsd ?? 0) + u.costUsd;
         }
       }
+      ingestProposedFindings(decision.findings, currentObs);
 
       if (decision.done) {
         if (decision.stuck) {
@@ -560,10 +874,10 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         break;
       }
 
-      for (const planned of decision.plan) {
+      for (let planIdx = 0; planIdx < decision.plan.length; planIdx++) {
+        const planned = decision.plan[planIdx]!;
         if (abortController.signal.aborted || store.isCancelRequested(runId)) {
-          cancelHit = true;
-          stopReason = leaseLost ? "worker_lost" : "user_cancel";
+          markAborted();
           break outer;
         }
         const bcheck = budget.check();
@@ -572,7 +886,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
           stopReason = bcheck.reason;
           break outer;
         }
-        const allowed = isActionAllowedByScenario(planned.spec, scenario.allowReload);
+        const allowed = isActionAllowedByScenario(planned.spec, allowReload);
         if (!allowed.allowed) {
           memory.lastSteps.push(`rejected:${allowed.reason}`);
           if (memory.lastSteps.length > 5) memory.lastSteps.shift();
@@ -598,8 +912,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
           dispatched = true;
         } catch (err) {
           if (isAbortError(err) || abortController.signal.aborted) {
-            cancelHit = true;
-            stopReason = leaseLost ? "worker_lost" : "user_cancel";
+            markAborted();
             timeline.append({
               type: "action.result",
               actionId,
@@ -637,33 +950,61 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         let pcResult: { ok: boolean; detail: string } | null = null;
 
         if (dispatched) {
-          afterObs = await driver.observe({ critical: planned.screenshot === true });
-          recordObservation(afterObs);
-          if (planned.postcondition) {
-            const pc = planned.postcondition;
-            pcResult = await driver.checkPostcondition(pc, beforeObs, afterObs);
-            postconditionChecks++;
-            const sig = postconditionSignature(pc);
-            if (pcResult.ok) {
-              for (const pf of pendingFailures) {
-                if (pf.signature === sig) pf.resolved = true;
+          try {
+            afterObs = await driver.observe({ critical: planned.screenshot === true }, abortController.signal);
+            recordObservation(afterObs);
+            if (planned.postcondition) {
+              const pc = planned.postcondition;
+              pcResult = await driver.checkPostcondition(pc, beforeObs, afterObs, abortController.signal);
+              postconditionChecks++;
+              const sig = postconditionSignature(pc);
+              if (pcResult.ok) {
+                for (const pf of pendingFailures) {
+                  if (pf.signature === sig) pf.resolved = true;
+                }
+              } else {
+                postconditionFailures++;
+                const criticalObs = await driver.observe({ critical: true }, abortController.signal);
+                recordObservation(criticalObs);
+                afterObs = criticalObs;
+                const existing = pendingFailures.find((pf) => pf.signature === sig);
+                if (existing) {
+                  existing.failureCount++;
+                  existing.resolved = false;
+                } else {
+                  const finding = postconditionFinding(
+                    runId,
+                    scenario,
+                    pc,
+                    pcResult.detail,
+                    planned.spec,
+                    [beforeObs.observationId, criticalObs.observationId],
+                  );
+                  findings.push(finding);
+                  pendingFailures.push({
+                    finding,
+                    signature: sig,
+                    resolved: false,
+                    failureCount: 1,
+                    pcType: pc.type,
+                  });
+                }
               }
-            } else {
-              postconditionFailures++;
-              const criticalObs = await driver.observe({ critical: true });
-              recordObservation(criticalObs);
-              afterObs = criticalObs;
-              const finding = postconditionFinding(
-                runId,
-                scenario,
-                pc,
-                pcResult.detail,
-                planned.spec,
-                [beforeObs.observationId, criticalObs.observationId],
-              );
-              findings.push(finding);
-              pendingFailures.push({ finding, signature: sig, resolved: false });
             }
+          } catch (err) {
+            if (isAbortError(err) || abortController.signal.aborted) {
+              markAborted();
+              timeline.append({
+                type: "action.result",
+                actionId,
+                dispatched,
+                observationBefore: beforeObs.observationId,
+                observationAfter: null,
+                error: "aborted",
+              });
+              break outer;
+            }
+            throw err;
           }
         }
 
@@ -684,11 +1025,14 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
           if (memory.lastSteps.length > 5) memory.lastSteps.shift();
           memory.lastActionSignature = actionSignature(planned.spec);
           memory.stepIndex++;
-          memory.currentScreen = screenFromProbe(afterObs.probe) ?? afterObs.title;
-          const visualChanged =
+          memory.currentScreen = memoryScreen(afterObs);
+          const screenChanged = screenFromProbe(beforeObs.probe) !== screenFromProbe(afterObs.probe);
+          const hashedChange =
             beforeObs.visualHash && afterObs.visualHash
               ? hammingDistance(beforeObs.visualHash, afterObs.visualHash) > 3
-              : true;
+              : false;
+          const visualChanged =
+            beforeObs.visualHash && afterObs.visualHash ? hashedChange : true;
           policy.onActionResult?.(
             {
               actionSignature: actionSignature(planned.spec),
@@ -711,6 +1055,8 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
             elapsedWallMs: snap.elapsedWallMs,
             actionsCount: snap.actionsCount,
             modelCallsCount: snap.modelCallsCount,
+            decisionCount: snap.decisionCount,
+            attemptCount: snap.attemptCount,
             artifactBytes: snap.artifactBytes,
           });
           store.updateRun(
@@ -724,9 +1070,13 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
             fence,
           );
           if (fatalActionError) break outer;
+          // Replan after a meaningful state change instead of executing the rest
+          // of the old plan against a stale observation.
+          const hasMorePlanned = planIdx < decision.plan.length - 1;
+          if (hasMorePlanned && (screenChanged || hashedChange)) break;
         } else {
           if (stale || !dispatched) {
-            const fresh = await driver.observe();
+            const fresh = await driver.observe(undefined, abortController.signal);
             recordObservation(fresh);
             currentObs = fresh;
           }
@@ -755,7 +1105,11 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
   try {
     await execute();
   } catch (err) {
-    thrown = err;
+    if (isAbortError(err) && abortController.signal.aborted) {
+      markAborted();
+    } else {
+      thrown = err;
+    }
   }
 
   try {
@@ -764,6 +1118,101 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
     let finalStopReason: StopReason = snap.stopReason();
     drainTelemetry();
     if (finalDriver) await sampleAndRecordPerf().catch(() => {});
+
+    if (finalStopReason === "goal_completed") {
+      if (deadlineHit) {
+        budgetStop = "time_limit";
+        stopReason = "time_limit";
+        finalStopReason = "time_limit";
+      } else if (finalDriver && execObs) {
+        const explicitTerminal = scenario.terminalPostcondition !== undefined;
+        const verifier = explicitTerminal
+          ? scenario.terminalPostcondition
+          : scenario.mode !== "explore"
+            ? lastRoutePostcondition(resolvedSteps)
+            : undefined;
+        if (verifier) {
+          try {
+            const vr = await finalDriver.checkPostcondition(
+              verifier,
+              execObs,
+              execObs,
+              abortController.signal,
+            );
+            postconditionChecks++;
+            if (vr.ok) {
+              verifiedTerminal = true;
+              const okSig = postconditionSignature(verifier);
+              for (const pf of pendingFailures) {
+                if (pf.signature === okSig) pf.resolved = true;
+              }
+            } else {
+              verifiedTerminal = false;
+              postconditionFailures++;
+              const sig = postconditionSignature(verifier);
+              const existing = pendingFailures.find((pf) => pf.signature === sig);
+              if (existing) {
+                existing.resolved = false;
+                // An inferred terminal verifier is the same end-state re-check of
+                // the last route postcondition; it is not an independent repeat.
+                // Only an explicit scenario.terminalPostcondition counts as an
+                // additional failure observation.
+                if (explicitTerminal) existing.failureCount++;
+              } else {
+                const finding = postconditionFinding(
+                  runId,
+                  scenario,
+                  verifier,
+                  vr.detail,
+                  null,
+                  [execObs.observationId],
+                );
+                findings.push(finding);
+                pendingFailures.push({
+                  finding,
+                  signature: sig,
+                  resolved: false,
+                  failureCount: 1,
+                  pcType: verifier.type,
+                });
+              }
+            }
+          } catch (err) {
+            if (isAbortError(err) || abortController.signal.aborted) {
+              markAborted();
+              finalStopReason = snap.stopReason();
+            } else {
+              verifiedTerminal = false;
+              postconditionFailures++;
+              const detail = `terminal verifier error: ${err instanceof Error ? err.message : String(err)}`;
+              const sig = postconditionSignature(verifier);
+              const existing = pendingFailures.find((pf) => pf.signature === sig);
+              if (existing) {
+                existing.resolved = false;
+                if (explicitTerminal) existing.failureCount++;
+              } else {
+                const finding = postconditionFinding(
+                  runId,
+                  scenario,
+                  verifier,
+                  detail,
+                  null,
+                  [execObs.observationId],
+                );
+                findings.push(finding);
+                pendingFailures.push({
+                  finding,
+                  signature: sig,
+                  resolved: false,
+                  failureCount: 1,
+                  pcType: verifier.type,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
 
     if (snap.stuckHit() && execObs) {
       findings.push({
@@ -848,14 +1297,25 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
 
     // Resolve transient vs persistent postcondition failures.
     for (const pf of pendingFailures) {
-      if (!pf.resolved) {
+      if (pf.resolved) {
+        pf.finding.class = "observed_once";
+        pf.finding.confidence = "medium";
+        pf.finding.validationNote =
+          "Transient observation: the same postcondition passed in a subsequent step; not claimed as a persistent bug.";
+      } else if (pf.failureCount >= 2) {
         pf.finding.class = "confirmed";
         pf.finding.confidence = "high";
-        pf.finding.validationNote = "The same postcondition did not recover in subsequent steps; confirmed as a persistent failure.";
+        pf.finding.validationNote = `The same postcondition failed repeatedly (${pf.failureCount} times) without recovering; confirmed as a persistent failure.`;
+      } else if (pf.pcType === "noHorizontalOverflow" || pf.pcType === "selectorVisible") {
+        pf.finding.class = "confirmed";
+        pf.finding.confidence = "high";
+        pf.finding.validationNote =
+          "Direct deterministic layout/DOM measurement (noHorizontalOverflow or selectorVisible); confirmed without needing a repeat.";
       } else {
         pf.finding.class = "observed_once";
         pf.finding.confidence = "medium";
-        pf.finding.validationNote = "Transient observation: the same postcondition passed in a subsequent step; not claimed as a persistent bug.";
+        pf.finding.validationNote =
+          "Single observation of this postcondition failure; not reproduced in a subsequent step, so not claimed as confirmed.";
       }
     }
 
@@ -869,6 +1329,10 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       state = "cancelled";
       verdict = "partial";
       finalStopReason = leaseLost ? "worker_lost" : "user_cancel";
+    } else if (buildChanged) {
+      state = "blocked";
+      verdict = "inconclusive";
+      finalStopReason = "harness_error";
     } else if (snap.stuckHit()) {
       state = "blocked";
       verdict = "inconclusive";
@@ -891,7 +1355,18 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       finalStopReason = "harness_error";
     } else if (finalStopReason === "goal_completed") {
       state = "completed";
-      verdict = hasConfirmed ? "failed" : hasNonClean ? "partial" : "passed";
+      const actionsCount = budget.counts.actionsCount;
+      if (hasConfirmed) {
+        verdict = "failed";
+      } else if (hasNonClean) {
+        verdict = "partial";
+      } else if (scenario.mode === "explore" && (verifiedTerminal !== true || actionsCount === 0)) {
+        verdict = "partial";
+      } else if (verifiedTerminal !== true) {
+        verdict = "partial";
+      } else {
+        verdict = "passed";
+      }
     } else {
       // time_limit / budget_limit: never failed on their own.
       state = "completed";
@@ -902,8 +1377,9 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
     const finishedAt = new Date().toISOString();
     const elapsedWallMs = budget.elapsedWallMs();
     const counts = budget.counts;
-    const errorMessage =
-      thrown instanceof Error
+    const errorMessage = buildChanged
+      ? buildChangedMessage
+      : thrown instanceof Error
         ? thrown.message
         : snap.providerFailure() ??
           snap.policyError() ??
@@ -912,8 +1388,10 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
           snap.unsafeNavigation() ??
           null;
 
-    // Move to collecting before finalization artifacts.
-    if (!isTerminalState(store.requireRun(runId).state)) {
+    // Move to collecting before finalization artifacts. A blocked run goes
+    // straight from running -> blocked (collecting -> blocked is not allowed).
+    const preFinalizeState = store.requireRun(runId).state;
+    if (!isTerminalState(preFinalizeState) && state !== "blocked") {
       store.updateRun(
         runId,
         {
@@ -938,7 +1416,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         stopReason: finalStopReason,
         detail: errorMessage ?? undefined,
       });
-      finalizedTimeline = timeline.finalize();
+      finalizedTimeline = await timeline.finalize();
       const timelineArt = store.addArtifact(
         {
           runId,
@@ -960,11 +1438,19 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
     const timelineSeqs = new Set<number>();
     const eventCount = finalizedTimeline?.eventCount ?? timeline.eventCount;
     for (let i = 0; i < eventCount; i++) timelineSeqs.add(i);
+    const artifactsMap = new Map<string, { relPath: string; registered: boolean }>();
+    for (const rec of artifactsByRel.values()) {
+      artifactsMap.set(rec.artifactId, { relPath: rec.relPath, registered: true });
+    }
     const validation = validateFindings(findings, {
       runId,
       observationIds,
       artifactIds,
       timelineSeqs,
+      artifacts: artifactsMap,
+      observationArtifacts,
+      timelineObservationIds,
+      observationScreenshotRelPaths,
     });
     validatedFindings = validation.findings;
     for (const f of validatedFindings) store.addFinding(f, fence);
@@ -985,6 +1471,8 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       elapsedWallMs,
       actionsCount: counts.actionsCount,
       modelCallsCount: counts.modelCallsCount,
+      decisionCount: counts.decisionCount,
+      attemptCount: counts.attemptCount,
       artifactBytes: currentRun.artifactBytes,
       observations: observationsCount,
       consoleEvents: telemetryCounts.consoleEvents,
@@ -1132,13 +1620,16 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
   } finally {
     clearInterval(heartbeat);
     clearInterval(cancelPoll);
+    clearTimeout(deadlineTimer);
+    // Finalization already ran above; cleanup gets its own bounded grace budget
+    // so a stuck browser close cannot block report persistence after a deadline.
     const closingDriver = snap.driver();
     if (closingDriver) {
-      await closingDriver.releaseInputs().catch(() => {});
-      await closingDriver.close().catch(() => {});
+      await withTimeout(closingDriver.releaseInputs().catch(() => {}), 5000);
+      await withTimeout(closingDriver.close().catch(() => {}), 5000);
     }
     const closingTarget = snap.resolvedTarget();
-    if (closingTarget) await closingTarget.close().catch(() => {});
+    if (closingTarget) await withTimeout(closingTarget.close().catch(() => {}), 5000);
   }
 
   if (thrown && !finalRun) {

@@ -87,7 +87,7 @@ Use an absolute path to the CLI entry point in client configurations. The worker
 
 ## Security model
 
-Targets must be declared in a validated manifest. Browser egress is constrained by origin policy, and private, loopback, and metadata addresses are blocked for remote HTTPS targets. The local UI binds to `127.0.0.1`; artifact access is limited to registered artifacts with filesystem containment checks. Model and page content cannot issue arbitrary navigation, evaluate code, execute shell commands, or read arbitrary files. Secrets are redacted from supported output paths, and browser storage state is not packaged. See [SECURITY.md](SECURITY.md) and the [threat model](docs/security-threat-model.md).
+Targets must be declared in a validated manifest. Browser egress is constrained by an origin allowlist; every HTTP(S) redirect hop is validated before it is fetched, and private, loopback, and metadata addresses are blocked for remote HTTPS targets. Runs execute from an immutable snapshot captured at `start_run`. The local UI binds to `127.0.0.1`; artifact access is limited to registered artifacts with filesystem containment checks. Model and page content cannot issue arbitrary navigation, evaluate code, execute shell commands, or read arbitrary files. Secrets are redacted from supported output paths, and browser storage state is not packaged. See [SECURITY.md](SECURITY.md) and the [threat model](docs/security-threat-model.md).
 
 ## Documentation
 

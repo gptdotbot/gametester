@@ -6,6 +6,7 @@ import {
   BUILTIN_PRESETS,
   BUILTIN_PROFILES,
   IdSchema,
+  RouteSchema,
   formatManifestForRegistry,
   validateManifestFiles,
   validateManifestObject,
@@ -13,7 +14,9 @@ import {
   type ParsedManifest,
   type Preset,
   type Profile,
+  type RouteStep,
 } from "../contracts/manifest.js";
+import type { RunSnapshot } from "../contracts/snapshot.js";
 import {
   ConflictError,
   ForbiddenError,
@@ -37,6 +40,7 @@ import {
   safeRealPath,
 } from "../security/paths.js";
 import { redactUrl } from "../security/redaction.js";
+import { computeBuildManifest } from "../target/static-server.js";
 import { RunStore, RunNotFoundError, type ArtifactRecord } from "./store.js";
 
 export interface ServiceOptions {
@@ -267,6 +271,73 @@ export class PlaytestService {
       }
     }
 
+    const manifestHash = sha256Buffer(stableStringify(manifest));
+
+    // Resolve route steps and static build hash BEFORE creating the run so the
+    // immutable snapshot represents exactly what the worker will execute.
+    let routeSteps: RouteStep[] | null = null;
+    let routeHash: string | null = null;
+    if (scenario.mode !== "explore") {
+      if (scenario.steps && scenario.steps.length > 0) {
+        routeSteps = scenario.steps;
+        routeHash = sha256Buffer(stableStringify(scenario.steps));
+      } else if (scenario.route) {
+        const routePath = path.isAbsolute(scenario.route)
+          ? scenario.route
+          : path.resolve(baseDir, scenario.route);
+        let routeBytes: Buffer;
+        try {
+          routeBytes = fs.readFileSync(routePath);
+        } catch {
+          throw new InvalidInputError(`Route file not found: ${routePath}`);
+        }
+        let parsedRouteRaw: unknown;
+        try {
+          parsedRouteRaw = JSON.parse(routeBytes.toString("utf-8"));
+        } catch {
+          throw new InvalidInputError(`Route file is not valid JSON: ${routePath}`);
+        }
+        const routeParsed = RouteSchema.safeParse(parsedRouteRaw);
+        if (!routeParsed.success) {
+          throw new InvalidInputError(
+            `Invalid route file ${routePath}: ${routeParsed.error.issues
+              .map((i) => `${i.path.join(".")}: ${i.message}`)
+              .join("; ")}`,
+          );
+        }
+        routeSteps = routeParsed.data.steps;
+        routeHash = sha256Buffer(routeBytes);
+      } else {
+        routeSteps = [];
+        routeHash = sha256Buffer(stableStringify([]));
+      }
+    }
+
+    let buildDigest: string | null = null;
+    if (target.type === "static-dir") {
+      const dir = path.isAbsolute(target.dir) ? target.dir : path.resolve(baseDir, target.dir);
+      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+        throw new InvalidInputError(`static-dir target not found: ${dir}`);
+      }
+      buildDigest = computeBuildManifest(dir).digest;
+    }
+
+    const snapshot: RunSnapshot = {
+      version: 1,
+      projectId: manifest.projectId,
+      manifest,
+      manifestHash,
+      target,
+      scenario,
+      profile,
+      preset,
+      routeSteps,
+      routeHash,
+      permissions: { allowReload: scenario.allowReload },
+      buildDigest,
+      createdAt: new Date().toISOString(),
+    };
+
     const payload = {
       projectId: manifest.projectId,
       targetId: target.id,
@@ -282,7 +353,11 @@ export class PlaytestService {
         seed: scenario.seed ?? null,
       },
       manifestPath,
-      manifestHash: sha256Buffer(stableStringify(manifest)),
+      manifestHash,
+      routeHash,
+      profile,
+      preset,
+      permissions: { allowReload: scenario.allowReload },
     };
     const payloadHash = sha256Buffer(stableStringify(payload));
 
@@ -295,6 +370,7 @@ export class PlaytestService {
       mode: scenario.mode,
       idempotencyKey: input.idempotencyKey ?? null,
       payloadHash,
+      snapshotJson: JSON.stringify(snapshot),
     });
     return { run, batchId: batch.batchId, created };
   }
@@ -453,11 +529,14 @@ export class PlaytestService {
     const dir = this.runDir(runId);
     const reportPath = path.join(dir, "report.md");
     if (fs.existsSync(reportPath)) return fs.readFileSync(reportPath, "utf-8");
-    let manifest: Manifest | null = null;
-    try {
-      manifest = this.loadProject(run.projectId).parsed.manifest;
-    } catch {
-      manifest = null;
+    const snapshot = this.store.getRunSnapshot(runId);
+    let manifest: Manifest | null = snapshot?.manifest ?? null;
+    if (!manifest) {
+      try {
+        manifest = this.loadProject(run.projectId).parsed.manifest;
+      } catch {
+        manifest = null;
+      }
     }
     const findings = this.store.listFindings(runId, { limit: 50 }).findings;
     if (!manifest) {
@@ -465,12 +544,18 @@ export class PlaytestService {
       writeFileAtomic(reportPath, md);
       return md;
     }
-    const scenario = manifest.scenarios.find((s) => s.id === run.scenarioId) ?? manifest.scenarios[0]!;
-    const profile: Profile =
-      [...BUILTIN_PROFILES, ...manifest.profiles].find((p) => p.id === run.profileId) ?? BUILTIN_PROFILES[0]!;
-    const preset: Preset =
-      [...BUILTIN_PRESETS, ...manifest.presets].find((p) => p.id === run.presetId) ?? BUILTIN_PRESETS[0]!;
-    const target = manifest.targets.find((t) => t.id === run.targetId);
+    const scenario = snapshot
+      ? snapshot.scenario
+      : (manifest.scenarios.find((s) => s.id === run.scenarioId) ?? manifest.scenarios[0]!);
+    const profile: Profile = snapshot
+      ? snapshot.profile
+      : ([...BUILTIN_PROFILES, ...manifest.profiles].find((p) => p.id === run.profileId) ??
+        BUILTIN_PROFILES[0]!);
+    const preset: Preset = snapshot
+      ? snapshot.preset
+      : ([...BUILTIN_PRESETS, ...manifest.presets].find((p) => p.id === run.presetId) ??
+        BUILTIN_PRESETS[0]!);
+    const target = snapshot ? snapshot.target : manifest.targets.find((t) => t.id === run.targetId);
     const targetUrl =
       target && target.type !== "static-dir" ? redactUrl(target.url) : target ? `static-dir:${path.basename(target.dir)}` : "unknown";
     let timelineEvents: ReturnType<typeof readTimelineEvents> = [];
@@ -527,7 +612,7 @@ export class PlaytestService {
       preset,
       findings,
       metrics,
-      buildDigest: null,
+      buildDigest: snapshot?.buildDigest ?? null,
       targetType: target?.type ?? "unknown",
       targetUrlRedacted: targetUrl,
       runDir: dir,

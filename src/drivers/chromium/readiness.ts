@@ -2,48 +2,181 @@ import type { Page } from "playwright";
 import type { Postcondition, PostconditionResult, Observation } from "../../contracts/observation.js";
 import { extractProbePath } from "../../contracts/observation.js";
 
+export type ReadinessPhase = "active" | "splash" | "error" | "blank" | "timeout";
+
 export interface ReadinessResult {
   ready: boolean;
   detail: string;
+  phase: ReadinessPhase;
+}
+
+function createAbortError(): Error {
+  const err = new Error("Aborted");
+  err.name = "AbortError";
+  return err;
+}
+
+function isAbortError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "name" in err &&
+    (err as { name: unknown }).name === "AbortError"
+  );
+}
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 /** Wait for a playable surface, not merely networkidle. */
-export async function waitForReady(page: Page, timeoutMs = 8000): Promise<ReadinessResult> {
-  await page.waitForLoadState("domcontentloaded", { timeout: timeoutMs }).catch(() => {});
-  await page.waitForLoadState("load", { timeout: timeoutMs }).catch(() => {});
+export async function waitForReady(
+  page: Page,
+  timeoutMs = 8000,
+  signal?: AbortSignal,
+): Promise<ReadinessResult> {
+  const aborted = (): ReadinessResult => ({ ready: false, detail: "aborted", phase: "timeout" });
+  if (signal?.aborted) return aborted();
+
+  const loadState = async (state: "domcontentloaded" | "load"): Promise<boolean> => {
+    if (signal?.aborted) return false;
+    const wait = page.waitForLoadState(state, { timeout: timeoutMs }).catch(() => {});
+    if (!signal) {
+      await wait;
+      return true;
+    }
+    return await new Promise<boolean>((resolve) => {
+      const onAbort = () => resolve(false);
+      signal.addEventListener("abort", onAbort, { once: true });
+      void wait.then(() => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(!signal.aborted);
+      });
+    });
+  };
+
+  if (!(await loadState("domcontentloaded"))) return aborted();
+  if (!(await loadState("load"))) return aborted();
+
   const deadline = Date.now() + timeoutMs;
   let lastDetail = "unknown";
+
   while (Date.now() < deadline) {
+    if (signal?.aborted) return aborted();
     const r = await page
       .evaluate(() => {
         const w = window as unknown as { __GAME_QA_PROBE__?: { ready?: boolean } };
+        let probe: { ready?: boolean } | null = null;
         try {
-          const probe = w.__GAME_QA_PROBE__;
-          if (probe && probe.ready === true) return { ready: true, detail: "probe" };
+          probe = w.__GAME_QA_PROBE__ ?? null;
         } catch {
-          /* ignore probe errors */
+          probe = null;
         }
-        if (document.querySelector("[data-qa-ready]")) return { ready: true, detail: "data-qa-ready" };
-        const canvas = document.querySelector("canvas");
-        if (canvas) {
-          const rect = canvas.getBoundingClientRect();
-          if (rect.width > 0 && rect.height > 0) return { ready: true, detail: "canvas" };
-        }
-        const interactive = document.querySelectorAll("button, [role='button'], a, input");
-        for (const el of interactive) {
+        const bodyText = (document.body?.innerText ?? "").trim();
+
+        // Error screens win immediately: waiting will never make them ready.
+        const fatalText =
+          /(fatal error|failed to load|uncaught exception|\bexception\b|webgl (?:is )?not supported|something went wrong|an error occurred)/i;
+        const errorSelectors = "[data-qa-error], .error-screen, #error-screen, [role='alert']";
+        for (const el of Array.from(document.querySelectorAll(errorSelectors))) {
           const rect = el.getBoundingClientRect();
-          if (rect.width > 0 && rect.height > 0) return { ready: true, detail: "interactive" };
+          if (rect.width <= 0 || rect.height <= 0) continue;
+          const style = window.getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") continue;
+          const text = (el.textContent ?? "").trim();
+          if (text.length === 0) continue;
+          // A generic role=alert (e.g. an in-game notification) is only an error
+          // screen when its text looks like a fatal/error message.
+          const isErrorMarker =
+            el.hasAttribute("data-qa-error") ||
+            el.classList.contains("error-screen") ||
+            el.id === "error-screen";
+          if (isErrorMarker || fatalText.test(text)) {
+            return { phase: "error" as const, detail: `error-screen:${text.slice(0, 120)}` };
+          }
         }
-        const text = (document.body?.innerText ?? "").trim();
-        if (text.length > 0) return { ready: true, detail: "text" };
-        return { ready: document.readyState === "complete", detail: document.readyState };
+        if (fatalText.test(bodyText)) {
+          return { phase: "error" as const, detail: `error-text:${bodyText.slice(0, 120)}` };
+        }
+
+        if (probe && probe.ready === true) return { phase: "active" as const, detail: "probe" };
+
+        // Splash/loading overlays keep the page not ready until they disappear.
+        const splashSelectors = "[data-qa-splash], .splash, .loading, .preloader, #loading";
+        for (const el of Array.from(document.querySelectorAll(splashSelectors))) {
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) continue;
+          const style = window.getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") continue;
+          return { phase: "splash" as const, detail: "splash-element" };
+        }
+        let hasCanvas = false;
+        for (const el of Array.from(document.querySelectorAll("canvas"))) {
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) continue;
+          const style = window.getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") continue;
+          hasCanvas = true;
+          break;
+        }
+        let interactive = false;
+        for (const el of Array.from(
+          document.querySelectorAll("button, [role='button'], a, input, select, textarea"),
+        )) {
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) continue;
+          const style = window.getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") continue;
+          interactive = true;
+          break;
+        }
+        if (probe && probe.ready === false) {
+          return { phase: "splash" as const, detail: "probe-not-ready" };
+        }
+        const loadingText = /^(loading|please wait|initiali[sz]ing|preparing|starting)\b/i.test(bodyText);
+        if (loadingText && !hasCanvas && !interactive) {
+          return { phase: "splash" as const, detail: "loading-text" };
+        }
+
+        if (document.querySelector("[data-qa-ready]")) {
+          return { phase: "active" as const, detail: "data-qa-ready" };
+        }
+        if (hasCanvas) return { phase: "active" as const, detail: "canvas" };
+        if (interactive) return { phase: "active" as const, detail: "interactive" };
+        if (bodyText.length > 0) return { phase: "active" as const, detail: "text" };
+        return { phase: "blank" as const, detail: `blank:${document.readyState}` };
       })
-      .catch(() => ({ ready: false, detail: "evaluate_error" }));
+      .catch((err: unknown) => {
+        if (isAbortError(err) || signal?.aborted) return { phase: "timeout" as const, detail: "aborted" };
+        const msg = err instanceof Error ? err.message : String(err);
+        return { phase: "blank" as const, detail: `evaluate_error:${msg.slice(0, 120)}` };
+      });
+
+    if (signal?.aborted || r.detail === "aborted") return aborted();
     lastDetail = r.detail;
-    if (r.ready) return r;
-    await page.waitForTimeout(100);
+    if (r.phase === "active") return { ready: true, detail: r.detail, phase: "active" };
+    if (r.phase === "error") return { ready: false, detail: r.detail, phase: "error" };
+    try {
+      await abortableDelay(100, signal);
+    } catch {
+      return aborted();
+    }
   }
-  return { ready: false, detail: `timeout:${lastDetail}` };
+  return { ready: false, detail: `timeout:${lastDetail}`, phase: "timeout" };
 }
 
 export interface PostconditionContext {
@@ -59,12 +192,19 @@ async function pollUntil(
   check: () => Promise<boolean>,
   timeoutMs: number,
   intervalMs = 100,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    if (await check().catch(() => false)) return true;
+    if (signal?.aborted) throw createAbortError();
+    if (await check().catch((err: unknown) => {
+      if (isAbortError(err) || signal?.aborted) throw createAbortError();
+      return false;
+    })) {
+      return true;
+    }
     if (Date.now() >= deadline) return false;
-    await new Promise((r) => setTimeout(r, intervalMs));
+    await abortableDelay(intervalMs, signal);
   }
 }
 
@@ -111,8 +251,10 @@ export async function evaluatePostcondition(
   page: Page,
   pc: Postcondition,
   ctx: PostconditionContext,
+  signal?: AbortSignal,
 ): Promise<PostconditionResult> {
   const waitMs = ctx.waitMs ?? 1200;
+  if (signal?.aborted) throw createAbortError();
   try {
     switch (pc.type) {
       case "textVisible": {
@@ -122,6 +264,8 @@ export async function evaluatePostcondition(
               return (document.body?.innerText ?? "").includes(needle);
             }, pc.text),
           waitMs,
+          100,
+          signal,
         );
         return { ok, detail: ok ? `text visible: ${pc.text}` : `text not visible: ${pc.text}` };
       }
@@ -138,7 +282,7 @@ export async function evaluatePostcondition(
             if (box.x >= vp.width || box.y >= vp.height) return false;
           }
           return true;
-        }, waitMs);
+        }, waitMs, 100, signal);
         return {
           ok,
           detail: ok ? `selector visible: ${pc.selector}` : `selector not visible: ${pc.selector}`,
@@ -149,14 +293,14 @@ export async function evaluatePostcondition(
           const loc = page.locator(pc.selector).first();
           if ((await loc.count()) === 0) return true;
           return !(await loc.isVisible());
-        }, waitMs);
+        }, waitMs, 100, signal);
         return {
           ok,
           detail: ok ? `selector absent: ${pc.selector}` : `selector still visible: ${pc.selector}`,
         };
       }
       case "noHorizontalOverflow": {
-        await page.waitForTimeout(100);
+        await abortableDelay(100, signal);
         const r = await page
           .evaluate((selector) => {
             const el = document.querySelector(selector);
@@ -185,6 +329,7 @@ export async function evaluatePostcondition(
             };
           }, pc.selector)
           .catch((e: unknown) => ({ found: false, overflow: true, detail: String(e) }));
+        if (signal?.aborted) throw createAbortError();
         return {
           ok: r.found && !r.overflow,
           detail: r.detail,
@@ -196,7 +341,7 @@ export async function evaluatePostcondition(
           const probe = await page.evaluate(readProbeInPage);
           lastValue = extractProbePath(probe, pc.path);
           return compareProbe(lastValue, pc.op, pc.value);
-        }, waitMs);
+        }, waitMs, 100, signal);
         return {
           ok,
           detail: `probe.${pc.path} ${pc.op} ${JSON.stringify(pc.value ?? null)} -> ${JSON.stringify(lastValue ?? null)}`,
@@ -226,6 +371,8 @@ export async function evaluatePostcondition(
               [pc.key, pc.value] as [string, string],
             ),
           waitMs,
+          100,
+          signal,
         );
         return {
           ok,
@@ -241,6 +388,7 @@ export async function evaluatePostcondition(
       }
     }
   } catch (e) {
+    if (isAbortError(e) || signal?.aborted) throw createAbortError();
     return { ok: false, detail: `postcondition error: ${e instanceof Error ? e.message : String(e)}` };
   }
 }
