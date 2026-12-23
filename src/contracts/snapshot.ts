@@ -29,6 +29,9 @@ export interface RunSnapshot {
   permissions: { allowReload: boolean };
   /** static-dir build manifest digest at start_run (null for URL targets). */
   buildDigest: string | null;
+  /** Project build version captured at start_run, when the project has recorded builds. */
+  buildVersion?: number;
+  buildLabel?: string;
   createdAt: string;
 }
 

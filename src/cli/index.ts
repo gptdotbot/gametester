@@ -295,25 +295,59 @@ program
 
 program
   .command("ui")
-  .description("Start the local Web UI (127.0.0.1 only)")
+  .description("Start the local Web UI (127.0.0.1 by default, or LAN with --allow-lan)")
   .option("--port <port>", "Port (0 = ephemeral)", "4317")
-  .option("--host <host>", "Bind host (only 127.0.0.1)", "127.0.0.1")
+  .option("--host <host>", "Bind host (127.0.0.1, or 0.0.0.0 / private IPv4 with --allow-lan)")
+  .option("--allow-lan", "Allow access from the local network (binds 0.0.0.0 by default)", false)
+  .option("--with-worker", "Also start the playtest worker in the same process", false)
   .action(async (opts) => {
     const port = Number(opts.port);
     if (!Number.isInteger(port) || port < 0 || port > 65535) {
       fail(new Error(`Invalid port: ${opts.port}`));
       return;
     }
+    const allowLan = opts.allowLan === true;
+    const host = opts.host ?? (allowLan ? "0.0.0.0" : "127.0.0.1");
+    const withWorker = opts.withWorker === true;
     try {
-      const handle = await startUiServer({ dataDir: dataDir(), port, host: opts.host });
-      printJson({ url: handle.url, host: handle.host, port: handle.port });
-      process.stderr.write(`[ui] listening on ${handle.url} (127.0.0.1 only)\n`);
+      const worker = withWorker
+        ? startWorker({
+            dataDir: dataDir(),
+            once: false,
+            pollMs: 250,
+            leaseTtlMs: 5000,
+            headless: true,
+            log: (line) => process.stderr.write(`[worker] ${line}\n`),
+          })
+        : null;
+      if (worker) {
+        process.stderr.write(`[worker] started ${worker.workerId}\n`);
+      }
+      const handle = await startUiServer({ dataDir: dataDir(), port, host, allowLan });
+      printJson({
+        url: handle.url,
+        lanUrls: handle.lanUrls,
+        host: handle.host,
+        port: handle.port,
+        ...(worker ? { workerId: worker.workerId } : {}),
+      });
+      if (allowLan) {
+        process.stderr.write(`[ui] listening on ${handle.url} (LAN enabled)\n`);
+        for (const lanUrl of handle.lanUrls) {
+          process.stderr.write(`[ui] LAN URL: ${lanUrl}\n`);
+        }
+      } else {
+        process.stderr.write(`[ui] listening on ${handle.url} (127.0.0.1 only)\n`);
+      }
       const { promise, resolve } = Promise.withResolvers<void>();
       let closing = false;
       const stop = () => {
         if (closing) return;
         closing = true;
-        void handle.close().finally(() => resolve());
+        void Promise.all([
+          handle.close(),
+          worker ? worker.stop().then(() => worker.done) : Promise.resolve(),
+        ]).finally(() => resolve());
       };
       process.on("SIGINT", stop);
       process.on("SIGTERM", stop);

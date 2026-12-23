@@ -126,6 +126,27 @@ async function setupMock(
 }
 
 describe("explore policy with model providers", () => {
+  it.each([true, false])("uses Studio credentials only without an explicit compatible provider (explicit=%s)", async explicit => {
+    const auth: Array<string | undefined> = [];
+    const ctx = await setupMock((req, res) => {
+      auth.push(req.headers.authorization);
+      res.end(mockDecision({ plan: [], done: true, confidence: 0.9 }));
+    }, { projectId: "studio-test", maxModelCalls: 1 });
+    const file = path.join(ctx.dir, "mock-manifest.yaml");
+    const manifest = YAML.parse(fs.readFileSync(file, "utf8"));
+    fs.writeFileSync(path.join(ctx.dir, "agent-config.json"), JSON.stringify({
+      provider: "openai-compat", baseUrl: manifest.model.baseUrl, model: "studio-model", apiKey: "studio-test-key",
+    }));
+    if (!explicit) {
+      delete manifest.model;
+      fs.writeFileSync(file, YAML.stringify(manifest));
+      ctx.service.registerProject(file);
+    }
+    const { run } = ctx.service.startRun({ projectId: "studio-test", scenarioId: "explore-mock" });
+    await waitForTerminal(ctx.service, run.runId, 60000);
+    expect(auth).toEqual([explicit ? undefined : "Bearer studio-test-key"]);
+  });
+
   it("honors 429 Retry-After, retries and records token usage with null cost", async () => {
     let successCount = 0;
     const ctx = await setupMock((_req, res, { count }) => {
@@ -160,6 +181,41 @@ describe("explore policy with model providers", () => {
     expect(metrics.modelTokens?.prompt).toBe(24);
     expect(metrics.modelTokens?.completion).toBe(8);
     expect(metrics.modelTokens?.costUsd).toBeNull();
+  }, 60000);
+
+  it("computes costUsd from Agent Studio per-1M prices and reports unknown when prices are missing", async () => {
+    let calls = 0;
+    const ctx = await setupMock((_req, res) => {
+      calls++;
+      const decision = calls === 1
+        ? { plan: [{ action: { kind: "tap", at: { x: 0.5, y: 0.3653 } } }], done: false, confidence: 0.9 }
+        : { plan: [], done: true, confidence: 0.9 };
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify(decision) } }],
+        usage: { prompt_tokens: 1000, completion_tokens: 500, prompt_tokens_details: { cached_tokens: 200 } },
+      }));
+    });
+    fs.writeFileSync(path.join(ctx.dir, "agent-config.json"), JSON.stringify({
+      provider: "openai-compat",
+      baseUrl: `http://127.0.0.1:${ctx.port}/v1`,
+      model: "mock-vlm",
+      inputPrice: 1,
+      outputPrice: 2,
+      cacheReadPrice: 0.1,
+    }));
+    const started = ctx.service.startRun({ projectId: ctx.service.listProjects()[0]!.projectId, scenarioId: "explore-mock" });
+    const run = await waitForTerminal(ctx.service, started.run.runId, 60000);
+    expect(run.state).toBe("completed");
+    const metrics = JSON.parse(fs.readFileSync(path.join(ctx.dir, "runs", run.runId, "metrics.json"), "utf-8")) as {
+      modelTokens: { prompt: number; completion: number; costUsd: number | null } | null;
+    };
+    expect(metrics.modelTokens?.prompt).toBe(2000);
+    expect(metrics.modelTokens?.completion).toBe(1000);
+    // (800*1 + 200*0.1 + 500*2) / 1e6 per call, two calls
+    expect(metrics.modelTokens?.costUsd).toBeCloseTo(0.00364, 10);
+    const report = fs.readFileSync(path.join(ctx.dir, "runs", run.runId, "report.md"), "utf-8");
+    expect(report).toContain("costUsd=0.00364");
   }, 60000);
 
   it("closes as partial with browser evidence preserved when the provider returns 500", async () => {

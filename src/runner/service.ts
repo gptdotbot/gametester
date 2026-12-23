@@ -1,3 +1,4 @@
+import { scalePreset } from "../contracts/playtime.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -56,10 +57,14 @@ export interface ProjectSummary {
 }
 
 export interface StartRunInput {
+  goal?: string;
+  durationMinutes?: number;
   projectId?: string;
   manifestPath?: string;
   scenarioId: string;
   profileId?: string;
+  /** Run the same scenario on several profiles under one batchId (e.g. desktop + mobile). */
+  profileIds?: string[];
   presetId?: string;
   idempotencyKey?: string | null;
 }
@@ -68,6 +73,21 @@ export interface StartRunResult {
   run: Run;
   batchId: string;
   created: boolean;
+}
+
+export interface StartRunBatchResult {
+  runs: Run[];
+  batchId: string;
+  created: boolean;
+}
+
+export interface ProjectBuild {
+  version: number;
+  label: string;
+  dir: string;
+  entry: string;
+  digest: string;
+  createdAt: string;
 }
 
 export interface ArtifactPreview {
@@ -125,17 +145,22 @@ export class PlaytestService {
   readonly projectsDir: string;
   readonly runsDir: string;
   readonly exportsDir: string;
+  readonly buildsDir: string;
+  readonly archivesDir: string;
   readonly store: RunStore;
 
   constructor(options: ServiceOptions = {}) {
-    this.dataDir = options.dataDir ?? defaultDataDir();
+    this.dataDir = path.resolve(options.dataDir ?? defaultDataDir());
     this.dbPath = options.dbPath ?? path.join(this.dataDir, "qa.sqlite");
     this.projectsDir = path.join(this.dataDir, "projects");
     this.runsDir = path.join(this.dataDir, "runs");
     this.exportsDir = path.join(this.dataDir, "exports");
+    this.buildsDir = path.join(this.dataDir, "builds");
+    this.archivesDir = path.join(this.dataDir, "archives");
     fs.mkdirSync(this.projectsDir, { recursive: true });
     fs.mkdirSync(this.runsDir, { recursive: true });
     fs.mkdirSync(this.exportsDir, { recursive: true });
+    fs.mkdirSync(this.buildsDir, { recursive: true });
     this.store = new RunStore(this.dbPath);
   }
 
@@ -177,6 +202,136 @@ export class PlaytestService {
     const regPath = this.registryPath(registryManifest.projectId);
     writeFileAtomic(regPath, YAML.stringify(registryManifest));
     return { projectId: registryManifest.projectId, name: registryManifest.name, path: regPath, parsed };
+  }
+
+  analysisPath(projectId: string): string {
+    return path.join(this.projectsDir, IdSchema.parse(projectId) + ".analysis.json");
+  }
+
+  private buildsRegistryPath(projectId: string): string {
+    return path.join(this.projectsDir, IdSchema.parse(projectId) + ".builds.json");
+  }
+
+  listBuilds(projectId: string): ProjectBuild[] {
+    this.registryPath(projectId);
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.buildsRegistryPath(projectId), "utf-8")) as unknown;
+      return Array.isArray(raw)
+        ? raw.filter((b): b is ProjectBuild => !!b && typeof b === "object" &&
+            typeof (b as ProjectBuild).version === "number" && typeof (b as ProjectBuild).dir === "string")
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private recordBuild(projectId: string, build: ProjectBuild): void {
+    const builds = this.listBuilds(projectId).filter((b) => b.version !== build.version);
+    builds.push(build);
+    builds.sort((a, b) => a.version - b.version);
+    writeFileAtomic(this.buildsRegistryPath(projectId), JSON.stringify(builds, null, 2));
+  }
+
+  /**
+   * Add a versioned build to an existing project. The source directory is
+   * copied under builds/<projectId>/vN and the project manifest is repointed
+   * there; previous build directories and existing run snapshots stay intact.
+   */
+  addProjectBuild(
+    projectId: string,
+    sourceDir: string,
+    options: { entry?: string; label?: string } = {},
+  ): ProjectBuild {
+    const { parsed, baseDir } = this.loadProject(projectId);
+    const manifest = parsed.manifest;
+    const target = manifest.targets[0];
+    if (!target || target.type !== "static-dir") {
+      throw new InvalidInputError("Build versions are only supported for static-dir targets");
+    }
+    const resolvedSource = path.resolve(baseDir, sourceDir);
+    if (!fs.existsSync(resolvedSource) || !fs.statSync(resolvedSource).isDirectory()) {
+      throw new InvalidInputError(`Build folder not found: ${resolvedSource}`);
+    }
+    const builds = this.listBuilds(projectId);
+    const version = builds.reduce((max, b) => Math.max(max, b.version), 0) + 1;
+    const destDir = path.join(this.buildsDir, projectId, `v${version}`);
+    fs.mkdirSync(path.dirname(destDir), { recursive: true });
+    fs.cpSync(resolvedSource, destDir, { recursive: true });
+    const entry = options.entry || target.entry || "index.html";
+    const digest = computeBuildManifest(destDir).digest;
+    const build: ProjectBuild = {
+      version,
+      label: options.label?.trim() || `v${version}`,
+      dir: destDir,
+      entry,
+      digest,
+      createdAt: new Date().toISOString(),
+    };
+    this.recordBuild(projectId, build);
+    // Repoint only the registry manifest; runs already captured keep their snapshot target.
+    const updatedManifest = {
+      ...manifest,
+      targets: manifest.targets.map((t) =>
+        t.id === target.id && t.type === "static-dir" ? { ...t, dir: destDir, entry } : t,
+      ),
+    };
+    const regPath = this.registryPath(projectId);
+    writeFileAtomic(regPath, YAML.stringify(updatedManifest));
+    return build;
+  }
+
+  /** Record an existing directory as build v1 (used for direct static-dir imports). */
+  recordInitialBuild(projectId: string, dir: string, entry: string): ProjectBuild {
+    const builds = this.listBuilds(projectId);
+    if (builds.length > 0) return builds[builds.length - 1]!;
+    const resolved = path.resolve(dir);
+    const build: ProjectBuild = {
+      version: 1,
+      label: "v1",
+      dir: resolved,
+      entry,
+      digest: computeBuildManifest(resolved).digest,
+      createdAt: new Date().toISOString(),
+    };
+    this.recordBuild(projectId, build);
+    return build;
+  }
+
+  /** Archive a project (default non-destructive action): keeps runs and builds. */
+  archiveProject(projectId: string): { archived: true; projectId: string; archiveDir: string } {
+    const regPath = this.registryPath(projectId);
+    if (!fs.existsSync(regPath)) {
+      throw new UnknownTargetError(`Unknown project: ${projectId}`);
+    }
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const archiveDir = path.join(this.archivesDir, "projects", `${projectId}-${stamp}`);
+    fs.mkdirSync(archiveDir, { recursive: true });
+    fs.renameSync(regPath, path.join(archiveDir, `${projectId}.yaml`));
+    const analysis = this.analysisPath(projectId);
+    if (fs.existsSync(analysis)) fs.renameSync(analysis, path.join(archiveDir, `${projectId}.analysis.json`));
+    const builds = this.buildsRegistryPath(projectId);
+    if (fs.existsSync(builds)) fs.renameSync(builds, path.join(archiveDir, `${projectId}.builds.json`));
+    const generatedManifest = path.join(this.dataDir, "manifests", `${projectId}.yaml`);
+    if (fs.existsSync(generatedManifest)) fs.renameSync(generatedManifest, path.join(archiveDir, `${projectId}.manifest.yaml`));
+    return { archived: true, projectId, archiveDir };
+  }
+
+  /** Permanently delete a project's registry, analysis and versioned builds. Runs are kept. */
+  deleteProject(projectId: string): { deleted: true; projectId: string } {
+    const regPath = this.registryPath(projectId);
+    if (!fs.existsSync(regPath)) {
+      throw new UnknownTargetError(`Unknown project: ${projectId}`);
+    }
+    fs.rmSync(regPath, { force: true });
+    fs.rmSync(this.analysisPath(projectId), { force: true });
+    fs.rmSync(this.buildsRegistryPath(projectId), { force: true });
+    const generatedManifest = path.join(this.dataDir, "manifests", `${projectId}.yaml`);
+    if (fs.existsSync(generatedManifest)) {
+      fs.rmSync(generatedManifest, { force: true });
+    }
+    const projectBuilds = path.join(this.buildsDir, IdSchema.parse(projectId));
+    if (fs.existsSync(projectBuilds)) fs.rmSync(projectBuilds, { recursive: true, force: true });
+    return { deleted: true, projectId };
   }
 
   listProjects(): ProjectSummary[] {
@@ -232,6 +387,13 @@ export class PlaytestService {
       })),
       profiles: [...profiles.values()],
       presets: [...presets.values()],
+      builds: this.listBuilds(manifest.projectId).map((b) => ({
+        version: b.version,
+        label: b.label,
+        entry: b.entry,
+        digest: b.digest,
+        createdAt: b.createdAt,
+      })),
       model: manifest.model ? { provider: manifest.model.provider, model: manifest.model.model ?? null, allowExternalModel: manifest.model.allowExternalModel } : null,
     };
   }
@@ -247,21 +409,44 @@ export class PlaytestService {
   }
 
   startRun(input: StartRunInput, opts: { requireLiveWorker?: boolean } = {}): StartRunResult {
+    const result = this.startRunBatch(input, opts);
+    return { run: result.runs[0]!, batchId: result.batchId, created: result.created };
+  }
+
+  startRunBatch(input: StartRunInput, opts: { requireLiveWorker?: boolean } = {}): StartRunBatchResult {
     if (opts.requireLiveWorker && !this.store.hasLiveWorker()) {
       throw new WorkerUnavailableError();
     }
     const { parsed, baseDir, manifestPath } = this.resolveManifestForStart(input);
     const manifest = parsed.manifest;
-    const scenario = parsed.scenarios.get(input.scenarioId);
+    const original = parsed.scenarios.get(input.scenarioId);
+    if (input.goal !== undefined && (typeof input.goal !== "string" || !input.goal.trim() || input.goal.length > 16_000)) {
+      throw new InvalidInputError("Goal must contain 1 to 16000 characters");
+    }
+    const scenario = original && input.goal !== undefined ? { ...original, goal: input.goal } : original;
     if (!scenario) throw new UnknownTargetError(`Unknown scenario: ${input.scenarioId}`);
     const target = parsed.targets.get(scenario.targetId);
     if (!target) throw new UnknownTargetError(`Unknown target: ${scenario.targetId}`);
-    const profileId = input.profileId ?? scenario.profile;
     const presetId = input.presetId ?? scenario.preset;
-    const profile = parsed.profiles.get(profileId);
-    if (!profile) throw new InvalidInputError(`Unknown profile: ${profileId}`);
-    const preset = parsed.presets.get(presetId);
-    if (!preset) throw new InvalidInputError(`Unknown preset: ${presetId}`);
+    const requestedProfileIds = input.profileIds && input.profileIds.length > 0
+      ? [...new Set(input.profileIds)]
+      : [input.profileId ?? scenario.profile];
+    if (requestedProfileIds.length === 0 || requestedProfileIds.length > 4) {
+      throw new InvalidInputError("Provide between 1 and 4 profileIds");
+    }
+    const profiles = requestedProfileIds.map((id) => {
+      const profile = parsed.profiles.get(id);
+      if (!profile) throw new InvalidInputError(`Unknown profile: ${id}`);
+      return profile;
+    });
+    const { durationMinutes } = input;
+    if (durationMinutes !== undefined &&
+        (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 180)) {
+      throw new InvalidInputError("durationMinutes must be an integer from 1 to 180");
+    }
+    const basePreset = parsed.presets.get(presetId);
+    if (!basePreset) throw new InvalidInputError(`Unknown preset: ${presetId}`);
+    const preset = scalePreset(basePreset, durationMinutes);
     if (scenario.mode === "explore" && preset.maxModelCalls < 1) {
       throw new InvalidInputError("Explore scenario requires preset.maxModelCalls >= 1");
     }
@@ -322,57 +507,70 @@ export class PlaytestService {
       buildDigest = computeBuildManifest(dir).digest;
     }
 
-    const snapshot: RunSnapshot = {
-      version: 1,
-      projectId: manifest.projectId,
-      manifest,
-      manifestHash,
-      target,
-      scenario,
-      profile,
-      preset,
-      routeSteps,
-      routeHash,
-      permissions: { allowReload: scenario.allowReload },
-      buildDigest,
-      createdAt: new Date().toISOString(),
-    };
-
-    const payload = {
+    const builds = this.listBuilds(manifest.projectId);
+    const latestBuild = builds.length > 0 ? builds[builds.length - 1] : undefined;
+    const createdAt = new Date().toISOString();
+    const perProfile = profiles.map((profile) => {
+      const snapshot: RunSnapshot = {
+        version: 1,
+        projectId: manifest.projectId,
+        manifest,
+        manifestHash,
+        target,
+        scenario,
+        profile,
+        preset,
+        routeSteps,
+        routeHash,
+        permissions: { allowReload: scenario.allowReload },
+        buildDigest,
+        ...(latestBuild ? { buildVersion: latestBuild.version, buildLabel: latestBuild.label } : {}),
+        createdAt,
+      };
+      const payload = {
+        projectId: manifest.projectId,
+        targetId: target.id,
+        scenarioId: scenario.id,
+        presetId,
+        profileId: profile.id,
+        mode: scenario.mode,
+        scenario: {
+          goal: scenario.goal ?? null,
+          allowReload: scenario.allowReload,
+          route: scenario.route ?? null,
+          steps: scenario.steps ?? null,
+          seed: scenario.seed ?? null,
+        },
+        manifestPath,
+        manifestHash,
+        routeHash,
+        profile,
+        preset,
+        permissions: { allowReload: scenario.allowReload },
+      };
+      return { profileId: profile.id, snapshot, payload };
+    });
+    const payloadHash = sha256Buffer(stableStringify({
+      batch: perProfile.map((entry) => ({
+        profileId: entry.profileId,
+        profile: entry.payload.profile,
+        payload: entry.payload,
+      })),
+    }));
+    const { batch, runs, created } = this.store.createBatchAndRuns({
       projectId: manifest.projectId,
       targetId: target.id,
       scenarioId: scenario.id,
       presetId,
-      profileId,
-      mode: scenario.mode,
-      scenario: {
-        goal: scenario.goal ?? null,
-        allowReload: scenario.allowReload,
-        route: scenario.route ?? null,
-        steps: scenario.steps ?? null,
-        seed: scenario.seed ?? null,
-      },
-      manifestPath,
-      manifestHash,
-      routeHash,
-      profile,
-      preset,
-      permissions: { allowReload: scenario.allowReload },
-    };
-    const payloadHash = sha256Buffer(stableStringify(payload));
-
-    const { batch, run, created } = this.store.createBatchAndRun({
-      projectId: manifest.projectId,
-      targetId: target.id,
-      scenarioId: scenario.id,
-      presetId,
-      profileId,
       mode: scenario.mode,
       idempotencyKey: input.idempotencyKey ?? null,
       payloadHash,
-      snapshotJson: JSON.stringify(snapshot),
+      runs: perProfile.map((entry) => ({
+        profileId: entry.profileId,
+        snapshotJson: JSON.stringify(entry.snapshot),
+      })),
     });
-    return { run, batchId: batch.batchId, created };
+    return { runs, batchId: batch.batchId, created };
   }
 
   getRun(runId: string): Run {

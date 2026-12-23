@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — OMP agent, secrets, build versioning, QA templates
+
+### Added
+
+- **P3**: local OMP analysis adapter (`src/policies/providers/omp-rpc.ts`) using `omp --mode json` with read-only file tools, streaming JSONL parsing, timeout/abort process-tree kill; Agent Studio analysis engine `OMP Agent`; reusable connections/model profiles in `agent-config.ts` and Studio UI; API keys moved to `secrets.json` (`SecretStore`, mode 0600) with automatic migration of legacy plaintext configs and `secretRef` indirection.
+- **P4**: `OmpDecisionProvider` (`omp --mode rpc`, one persistent session per run, no browser, no silent model fallback) wired into the worker provider builder; `costUsd` computed from Agent Studio per-1M input/output/cache-read prices in both provider and executor, with `null`/unknown when prices are missing.
+- **P5**: versioned project builds (`builds/<projectId>/vN`, prior build dirs and run snapshots untouched), project `archive` (default) vs explicitly confirmed permanent `delete`, desktop+mobile batch runs under one `batchId`, `GET /api/qa-templates` from `docs/qa-templates/*.md` with New Playtest goal auto-fill, and modular offline client sources under `src/ui/client/` composed into one CSP-safe bundle.
+
+### Tests
+
+- Added OMP JSON/RPC mock process tests (split frames, invalid frames, timeout, cancel/kill, schema errors, budget gate), OMP analysis and decision-pilot end-to-end tests, cost calculation tests, and Web UI API tests for templates, batches, builds/archive/delete and secret-store migration.
+
 ## Unreleased — review fixes (GT-01 … GT-08)
 
 ### Fixed

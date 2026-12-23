@@ -12,3 +12,8 @@ deliveries/
 *.zip
 .DS_Store
 Thumbs.db
+.pi-guard-cache/
+agent-config.json
+secrets.json
+*.secret*
+*.key

@@ -39,8 +39,10 @@ import type {
 } from "../policies/policy.js";
 import { emptyMemory } from "../policies/policy.js";
 import { FakeProvider } from "../policies/providers/fake-provider.js";
-import { OpenAICompatProvider } from "../policies/providers/openai-compat.js";
+import { OpenAICompatProvider, computeCostUsd, type ModelPrices } from "../policies/providers/openai-compat.js";
+import { OmpDecisionProvider } from "../policies/providers/omp-decision.js";
 import { ProviderError, type ModelProvider } from "../policies/providers/provider.js";
+import { loadAgentConfig, resolveEffectiveAgentConfig } from "../security/agent-config-store.js";
 import { ReplayPolicy, SmokePolicy, resolveScenarioSteps } from "../policies/replay-policy.js";
 import { renderReport, type PerfSummary, type ReportMetrics } from "../report/markdown.js";
 import { validateFindings } from "../report/validator.js";
@@ -121,13 +123,47 @@ function visualIssuesFromProbe(probe: unknown): Array<{ title: string; descripti
   return out;
 }
 
-function buildProvider(manifest: Manifest): ModelProvider {
+function buildProvider(manifest: Manifest, dataDir?: string): ModelProvider {
   const cfg = manifest.model ?? { provider: "fake" as const };
-  if (cfg.provider === "fake") return new FakeProvider();
+  const file = dataDir && path.join(dataDir, "agent-config.json");
+  const rawStudio = file && fs.existsSync(file)
+    ? loadAgentConfig(file, dataDir)
+    : undefined;
+  const studio = rawStudio ? resolveEffectiveAgentConfig(rawStudio, undefined, dataDir) : undefined;
+  const prices = {
+    inputPrice: studio?.inputPrice ?? null,
+    outputPrice: studio?.outputPrice ?? null,
+    cacheReadPrice: studio?.cacheReadPrice ?? null,
+  };
+  if (cfg.provider === "omp") {
+    return new OmpDecisionProvider({
+      language: studio?.language,
+      timeoutMs: cfg.timeoutMs,
+      cwd: dataDir,
+    });
+  }
+  if (cfg.provider === "fake") {
+    if (studio?.provider === "omp") {
+      return new OmpDecisionProvider({
+        language: studio.language,
+        timeoutMs: studio.timeoutMs,
+        cwd: dataDir,
+      });
+    }
+    if (studio?.provider === "openai-compat") {
+      return new OpenAICompatProvider({
+        ...studio,
+        apiKey: studio.apiKey || undefined,
+        ...prices,
+      });
+    }
+    return new FakeProvider();
+  }
   if (!cfg.baseUrl || !cfg.model) {
     throw new Error("model.provider=openai-compat requires model.baseUrl and model.model");
   }
   return new OpenAICompatProvider({
+    language: studio?.language,
     baseUrl: cfg.baseUrl,
     model: cfg.model,
     apiKey: cfg.apiKeyEnv ? process.env[cfg.apiKeyEnv] : undefined,
@@ -135,22 +171,21 @@ function buildProvider(manifest: Manifest): ModelProvider {
     timeoutMs: cfg.timeoutMs,
     maxRetries: cfg.maxRetries,
     maxRetryDelayMs: cfg.maxRetryDelayMs,
+    ...prices,
   });
 }
 
 function buildPolicy(
   scenario: Scenario,
-  manifest: Manifest,
-  routeSteps: RouteStep[] | null,
-  baseDir: string,
+  steps: RouteStep[],
+  provider: ModelProvider | null,
 ): PlayPolicy {
-  if (scenario.mode === "explore") {
+  if (provider) {
     return new ExplorePolicy({
-      provider: buildProvider(manifest),
+      provider,
       observationMode: scenario.observationMode,
     });
   }
-  const steps = routeSteps ?? resolveScenarioSteps(scenario, baseDir);
   if (scenario.mode === "smoke") return new SmokePolicy(steps);
   return new ReplayPolicy(steps);
 }
@@ -312,6 +347,20 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
     costUsd: null as number | null,
     anyCost: false,
   };
+  let studioPrices: ModelPrices = {};
+  try {
+    const configFile = path.join(dataDir, "agent-config.json");
+    if (fs.existsSync(configFile)) {
+      const studio = resolveEffectiveAgentConfig(loadAgentConfig(configFile, dataDir), undefined, dataDir);
+      studioPrices = {
+        inputPrice: studio.inputPrice ?? null,
+        outputPrice: studio.outputPrice ?? null,
+        cacheReadPrice: studio.cacheReadPrice ?? null,
+      };
+    }
+  } catch {
+    studioPrices = {};
+  }
   let observationsCount = 0;
   let actionSeq = 0;
   let postconditionChecks = 0;
@@ -349,6 +398,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
   let driver: ChromiumDriver | null = null;
   let resolvedTarget: ResolvedTarget | null = null;
   let policy: PlayPolicy | null = null;
+  let activeProvider: ModelProvider | null = null;
   let policyError: string | null = null;
   let targetUnreachable: string | null = null;
   let providerFailure: string | null = null;
@@ -742,14 +792,10 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         scenario.mode === "explore"
           ? []
           : (snapshot.routeSteps ?? resolveScenarioSteps(scenario, manifestBaseDir));
-      policy = buildPolicy(scenario, manifest, scenario.mode === "explore" ? null : resolvedSteps, manifestBaseDir);
-      const configuredProvider = manifest.model?.provider ?? "fake";
-      providerName =
-        policy.name === "explore"
-          ? configuredProvider === "fake"
-            ? "fake (CI fixture provider; not a real model)"
-            : configuredProvider
-          : null;
+      const provider = scenario.mode === "explore" ? buildProvider(manifest, dataDir) : null;
+      activeProvider = provider;
+      policy = buildPolicy(scenario, resolvedSteps, provider);
+      providerName = provider?.fixtureProvider ? "fake (CI fixture provider; not a real model)" : provider?.name ?? null;
     } catch (err) {
       policyError = err instanceof Error ? err.message : String(err);
       stopReason = "harness_error";
@@ -853,9 +899,19 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         const u = decision.modelUsage;
         if (u?.promptTokens) modelTokens.prompt += u.promptTokens;
         if (u?.completionTokens) modelTokens.completion += u.completionTokens;
-        if (typeof u?.costUsd === "number") {
+        const callCost = typeof u?.costUsd === "number"
+          ? u.costUsd
+          : computeCostUsd(
+              {
+                promptTokens: u?.promptTokens,
+                completionTokens: u?.completionTokens,
+                cacheReadTokens: u?.cacheReadTokens,
+              },
+              studioPrices,
+            );
+        if (callCost !== null) {
           modelTokens.anyCost = true;
-          modelTokens.costUsd = (modelTokens.costUsd ?? 0) + u.costUsd;
+          modelTokens.costUsd = (modelTokens.costUsd ?? 0) + callCost;
         }
       }
       ingestProposedFindings(decision.findings, currentObs);
@@ -1630,6 +1686,10 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
     }
     const closingTarget = snap.resolvedTarget();
     if (closingTarget) await withTimeout(closingTarget.close().catch(() => {}), 5000);
+    const providerToDispose = activeProvider as ModelProvider | null;
+    if (providerToDispose?.dispose) {
+      await withTimeout(Promise.resolve(providerToDispose.dispose()).catch(() => {}), 5000);
+    }
   }
 
   if (thrown && !finalRun) {

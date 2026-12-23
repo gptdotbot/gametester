@@ -42,6 +42,10 @@ export interface CreateBatchAndRunInput {
   snapshotJson?: string;
 }
 
+export interface CreateBatchAndRunsInput extends Omit<CreateBatchAndRunInput, "profileId" | "snapshotJson"> {
+  runs: Array<{ profileId: string; snapshotJson: string }>;
+}
+
 export class LeaseLostError extends Error {
   readonly code = "conflict";
   constructor(runId: string) {
@@ -330,6 +334,19 @@ export class RunStore {
     run: Run;
     created: boolean;
   } {
+    const result = this.createBatchAndRuns({
+      ...input,
+      runs: [{ profileId: input.profileId, snapshotJson: input.snapshotJson ?? "" }],
+    });
+    return { batch: result.batch, run: result.runs[0]!, created: result.created };
+  }
+
+  createBatchAndRuns(input: CreateBatchAndRunsInput): {
+    batch: Batch;
+    runs: Run[];
+    created: boolean;
+  } {
+    if (input.runs.length === 0) throw new InvalidInputError("At least one run is required");
     return this.withTransaction(() => {
       const nowIso = new Date().toISOString();
       if (input.idempotencyKey) {
@@ -343,24 +360,26 @@ export class RunStore {
             );
           }
           const batch = rowToBatch(existing);
-          const runRow = this.db
+          const rows = this.db
             .prepare(
               `SELECT r.*, b.project_id AS project_id, b.target_id AS target_id,
                       b.scenario_id AS scenario_id, b.preset_id AS preset_id
                FROM runs r JOIN batches b ON b.batch_id = r.batch_id
-               WHERE r.batch_id = ? ORDER BY r.rowid ASC LIMIT 1`,
+               WHERE r.batch_id = ? ORDER BY r.rowid ASC`,
             )
-            .get(batch.batchId) as Row | undefined;
-          const run = runRow
-            ? rowToRun(runRow)
-            : this.insertRun({
-                batchId: batch.batchId,
-                profileId: input.profileId,
-                mode: input.mode,
-                createdAt: nowIso,
-                snapshotJson: input.snapshotJson,
-              });
-          return { batch, run, created: false };
+            .all(batch.batchId) as Row[];
+          const runs = rows.map(rowToRun);
+          if (runs.length === 0) {
+            const first = input.runs[0]!;
+            runs.push(this.insertRun({
+              batchId: batch.batchId,
+              profileId: first.profileId,
+              mode: input.mode,
+              createdAt: nowIso,
+              snapshotJson: first.snapshotJson || undefined,
+            }));
+          }
+          return { batch, runs, created: false };
         }
       }
       const batchId = newId("bat");
@@ -380,17 +399,17 @@ export class RunStore {
           input.payloadHash,
           nowIso,
         );
-      const run = this.insertRun({
+      const runs = input.runs.map((run) => this.insertRun({
         batchId,
-        profileId: input.profileId,
+        profileId: run.profileId,
         mode: input.mode,
         createdAt: nowIso,
-        snapshotJson: input.snapshotJson,
-      });
+        snapshotJson: run.snapshotJson || undefined,
+      }));
       const batch = rowToBatch(
         this.db.prepare("SELECT * FROM batches WHERE batch_id = ?").get(batchId) as Row,
       );
-      return { batch, run, created: true };
+      return { batch, runs, created: true };
     });
   }
 

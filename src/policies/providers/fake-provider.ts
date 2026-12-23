@@ -35,12 +35,12 @@ export class FakeProvider implements ModelProvider {
     if (this.scripted) {
       const next = this.scripted[input.stepIndex];
       if (!next) {
-        return { plan: [], done: true, confidence: 1, usage: { modelCalls: 1, costUsd: 0 } };
+        return { plan: [], done: true, confidence: 1, usage: { modelCalls: 1, costUsd: null } };
       }
       return {
         plan: [{ action: next, description: "scripted step" }],
         confidence: 1,
-        usage: { modelCalls: 1, promptTokens: 0, completionTokens: 0, costUsd: 0 },
+        usage: { modelCalls: 1, promptTokens: 0, completionTokens: 0, costUsd: null },
       };
     }
 
@@ -49,12 +49,12 @@ export class FakeProvider implements ModelProvider {
     const hint = extractHint(probe);
     if (hint === null || hint === undefined) {
       if (screen === "level2" || screen === "complete" || input.stepIndex > 0) {
-        return { plan: [], done: true, confidence: 0.9, usage: { modelCalls: 1, costUsd: 0 } };
+        return { plan: [], done: true, confidence: 0.9, usage: { modelCalls: 1, costUsd: null } };
       }
       return {
         plan: [{ action: { kind: "wait", durationMs: 250 }, description: "wait for hint" }],
         confidence: 0.5,
-        usage: { modelCalls: 1, costUsd: 0 },
+        usage: { modelCalls: 1, costUsd: null },
       };
     }
 
@@ -65,7 +65,7 @@ export class FakeProvider implements ModelProvider {
         plan: [{ action: { kind: "wait", durationMs: 200 }, description: "invalid hint ignored" }],
         note: "invalid_hint_rejected",
         confidence: 0.3,
-        usage: { modelCalls: 1, costUsd: 0 },
+        usage: { modelCalls: 1, costUsd: null },
       };
     }
     const spec = parsed.data;
@@ -73,13 +73,13 @@ export class FakeProvider implements ModelProvider {
       return {
         plan: [{ action: { kind: "wait", durationMs: 200 }, description: "reload not allowed" }],
         confidence: 0.3,
-        usage: { modelCalls: 1, costUsd: 0 },
+        usage: { modelCalls: 1, costUsd: null },
       };
     }
     return {
       plan: [{ action: spec, description: "probe hint" }],
       confidence: 0.95,
-      usage: { modelCalls: 1, promptTokens: 0, completionTokens: 0, costUsd: 0 },
+      usage: { modelCalls: 1, promptTokens: 0, completionTokens: 0, costUsd: null },
     };
   }
 }

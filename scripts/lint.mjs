@@ -64,12 +64,19 @@ function isComment(line) {
   return t.startsWith("//") || t.startsWith("*") || t.startsWith("/*");
 }
 
+// Only these vetted adapters may spawn local CLIs (OMP / Pi analysis agents).
+const allowedProcessFiles = new Set([
+  "src/policies/providers/omp-rpc.ts",
+  "src/policies/providers/omp-decision.ts",
+  "src/ui/server.ts",
+]);
 for (const file of srcFiles) {
   const rel = path.relative(root, file).replace(/\\/g, "/");
   const lines = fs.readFileSync(file, "utf-8").split("\n");
   lines.forEach((line, idx) => {
     if (isComment(line)) return;
     for (const rule of forbiddenSrc) {
+      if (rule.msg === "child_process import in src" && allowedProcessFiles.has(rel)) continue;
       if (rule.re.test(line)) errors.push(`${rel}:${idx + 1}: ${rule.msg}`);
     }
   });

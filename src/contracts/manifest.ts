@@ -172,7 +172,7 @@ export type Scenario = z.infer<typeof ScenarioSchema>;
 
 export const ModelConfigSchema = z
   .object({
-    provider: z.enum(["fake", "openai-compat"]).default("fake"),
+    provider: z.enum(["fake", "openai-compat", "omp"]).default("fake"),
     baseUrl: z.string().url().optional(),
     model: z.string().min(1).optional(),
     apiKeyEnv: z.string().min(1).optional(),

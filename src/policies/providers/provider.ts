@@ -57,6 +57,7 @@ export interface ModelDecision {
     modelCalls?: number;
     promptTokens?: number;
     completionTokens?: number;
+    cacheReadTokens?: number;
     costUsd?: number | null;
   };
 }
@@ -67,6 +68,8 @@ export interface ModelProvider {
   /** True only for deterministic offline CI/fixture providers (never a real model). */
   readonly fixtureProvider?: boolean;
   decide(input: BoundedObservationContext, signal?: AbortSignal): Promise<ModelDecision>;
+  /** Optional cleanup for providers that own a persistent process. */
+  dispose?(): void | Promise<void>;
 }
 
 export class ProviderError extends Error {

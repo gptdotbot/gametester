@@ -41,6 +41,7 @@ export interface ChromiumDriverOptions {
   perfSampleIntervalMs?: number;
   headless?: boolean;
   allowReload?: boolean;
+  launchTimeoutMs?: number;
   readyTimeoutMs?: number;
 }
 
@@ -202,6 +203,7 @@ export class ChromiumDriver implements BrowserDriver {
     const noSandbox = process.env.GAMEPLAY_QA_CHROMIUM_NO_SANDBOX === "1";
     const locale = profile.locale ?? "en-US";
     const browser = await chromium.launch({
+      timeout: this.options.launchTimeoutMs,
       headless: this.options.headless ?? true,
       chromiumSandbox: !noSandbox,
       args: [
@@ -369,7 +371,7 @@ export class ChromiumDriver implements BrowserDriver {
       await installPerfProbe(context);
     }
 
-    const page = await context.newPage();
+    const page = await raceAbort(context.newPage(), signal);
     this.page = page;
     // Isolate popups opened by the game (the main page is already assigned).
     context.on("page", (p) => {
@@ -420,6 +422,72 @@ export class ChromiumDriver implements BrowserDriver {
       this.perfTimer.unref?.();
     }
     this.starting = false;
+  }
+
+  async captureAnalysis(signal: AbortSignal) {
+    const page = this.requirePage();
+    this.assertSafeLocation();
+    // Wait for initial network/assets and splash/loading screens to settle.
+    await raceAbort(page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {}), signal);
+    const sleep = (ms: number) =>
+      raceAbort(new Promise<void>((resolve) => setTimeout(resolve, ms)), signal);
+
+    let bestJpeg = await raceAbort(page.screenshot({ type: "jpeg", quality: 75, timeout: 15000 }), signal);
+    let prevLen = bestJpeg.byteLength;
+    let stableCount = 0;
+
+    // Poll up to ~9.6s so splash screens (Playgama, Unity, Godot, loaders) finish transitioning.
+    for (let i = 0; i < 8; i++) {
+      await sleep(1200);
+      if (signal.aborted) break;
+      const next = await raceAbort(page.screenshot({ type: "jpeg", quality: 75, timeout: 15000 }), signal);
+      const diffRatio = Math.abs(next.byteLength - prevLen) / Math.max(1, prevLen);
+      if (next.byteLength >= bestJpeg.byteLength * 0.92 || diffRatio > 0.08) {
+        bestJpeg = next;
+      }
+      if (diffRatio < 0.03) {
+        stableCount++;
+        // Require at least ~3.6s elapsed AND 2 consecutive stable frames, and not a tiny blank/splash frame
+        if (i >= 2 && stableCount >= 2 && next.byteLength > 20_000) break;
+      } else {
+        stableCount = 0;
+      }
+      prevLen = next.byteLength;
+    }
+
+    // Try clicking a visible Play/Start button if present so we can see past a title gate when possible
+    const clickedStart = await raceAbort(
+      page.evaluate(() => {
+        const candidates = Array.from(
+          document.querySelectorAll<HTMLElement>('button,[role="button"],input[type="button"],input[type="submit"],a'),
+        ).filter((el) => el.getClientRects().length && getComputedStyle(el).visibility === "visible");
+        const startRe = /^(play|start|oyna|başla|basla|continue|devam|tap to play)$/i;
+        const match = candidates.find((el) => startRe.test((el.innerText || el.getAttribute("aria-label") || "").trim()));
+        if (match) {
+          match.click();
+          return true;
+        }
+        return false;
+      }).catch(() => false),
+      signal,
+    );
+    if (clickedStart) {
+      await sleep(1800);
+    }
+
+    const info = await raceAbort(page.evaluate(() => ({
+      title: document.title.slice(0, 200),
+      viewport: { width: innerWidth, height: innerHeight },
+      canvasCount: document.querySelectorAll("canvas").length,
+      text: document.body.innerText.slice(0, 1500),
+      buttons: Array.from(document.querySelectorAll<HTMLElement>('button,[role="button"],input[type="button"],input[type="submit"]'))
+        .filter(b => b.getClientRects().length && getComputedStyle(b).visibility === "visible")
+        .slice(0, 20)
+        .map(b => (b.innerText || b.getAttribute("aria-label") || b.getAttribute("value") || "").slice(0, 80)),
+    })), signal);
+    const finalJpeg = await raceAbort(page.screenshot({ type: "jpeg", quality: 80, timeout: 15000 }), signal);
+    const chosen = finalJpeg.byteLength >= bestJpeg.byteLength * 0.85 ? finalJpeg : bestJpeg;
+    return { info, screenshotDataUrl: "data:image/jpeg;base64," + chosen.toString("base64") };
   }
 
   async observe(options: ObserveOptions = {}, signal?: AbortSignal): Promise<Observation> {

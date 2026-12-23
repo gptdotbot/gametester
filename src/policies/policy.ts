@@ -59,6 +59,7 @@ export interface ModelUsage {
   modelCalls?: number;
   promptTokens?: number;
   completionTokens?: number;
+  cacheReadTokens?: number;
   costUsd?: number | null;
 }
 

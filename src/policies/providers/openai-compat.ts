@@ -13,6 +13,7 @@ import {
 } from "./provider.js";
 
 export interface OpenAICompatOptions {
+  language?: "tr" | "en";
   baseUrl: string;
   model: string;
   apiKey?: string;
@@ -21,6 +22,10 @@ export interface OpenAICompatOptions {
   timeoutMs?: number;
   maxRetries?: number;
   maxRetryDelayMs?: number;
+  /** Model pricing per 1M tokens. Missing prices keep costUsd null. */
+  inputPrice?: number | null;
+  outputPrice?: number | null;
+  cacheReadPrice?: number | null;
   fetchImpl?: typeof fetch;
 }
 
@@ -53,7 +58,11 @@ const ModelOutputSchema = z
   })
   .strict();
 
-const SYSTEM_PROMPT = `You are a gameplay QA policy controlling a browser game through declarative actions only.
+export function languageInstruction(language: "tr" | "en" = "tr") {
+  return language === "tr" ? "Respond in Turkish (Türkçe)." : "Respond in English.";
+}
+
+export const SYSTEM_PROMPT = `You are a gameplay QA policy controlling a browser game through declarative actions only.
 Output strict JSON: {"plan":[{"action":{...},"description":"..."}],"done":false,"note":"...","confidence":0.0,"proposedFindings":[]}
 Allowed action kinds:
 - {"kind":"tap","at":{"x":0..1,"y":0..1}}
@@ -76,6 +85,67 @@ const PROPOSED_FINDING_KEYS: Record<string, true> = {
   observationId: true,
   evidenceIds: true,
 };
+
+export function buildDecisionSystemPrompt(language: "tr" | "en" = "tr"): string {
+  return SYSTEM_PROMPT + "\n" + languageInstruction(language) +
+    " Apply to notes, descriptions and findings. Preserve JSON keys and enum values.";
+}
+
+/** Build the untrusted-wrapped observation text sent to a decision model. */
+export function buildDecisionUserText(input: BoundedObservationContext): string {
+  const observationPayload: Record<string, unknown> = {
+    title: input.observation.title,
+    url: input.observation.url,
+    textSummary: input.observation.textSummary,
+    viewportCss: input.observation.viewportCss,
+  };
+  // Never serialize a probe placeholder when the observation has no probe (e.g. visual-only mode).
+  if (input.observation.probe !== null && input.observation.probe !== undefined) {
+    observationPayload.probe = input.observation.probe;
+  }
+  const untrusted = wrapUntrustedGameObservation(JSON.stringify(observationPayload));
+  return [
+    `Goal: ${input.goal}`,
+    `Step: ${input.stepIndex}/${input.maxSteps}`,
+    `allowReload: ${input.allowReload}`,
+    `observationId: ${input.observation.observationId}`,
+    `Memory (trusted summary): ${JSON.stringify(input.memory)}`,
+    `Observation:`,
+    untrusted,
+    `Return JSON only.`,
+  ].join("\n");
+}
+
+export interface ModelPrices {
+  inputPrice?: number | null;
+  outputPrice?: number | null;
+  cacheReadPrice?: number | null;
+}
+
+/**
+ * Compute USD cost from per-1M-token prices. Returns null whenever pricing
+ * data is incomplete so reports never fabricate a $0 cost.
+ */
+export function computeCostUsd(
+  usage: { promptTokens?: number; completionTokens?: number; cacheReadTokens?: number },
+  prices: ModelPrices,
+): number | null {
+  const { inputPrice, outputPrice, cacheReadPrice } = prices;
+  if (typeof inputPrice !== "number" || !Number.isFinite(inputPrice)) return null;
+  if (typeof outputPrice !== "number" || !Number.isFinite(outputPrice)) return null;
+  const prompt = usage.promptTokens;
+  const completion = usage.completionTokens;
+  if (typeof prompt !== "number" || !Number.isFinite(prompt) || prompt < 0) return null;
+  if (typeof completion !== "number" || !Number.isFinite(completion) || completion < 0) return null;
+  const cacheRead = typeof usage.cacheReadTokens === "number" && Number.isFinite(usage.cacheReadTokens)
+    ? Math.max(0, Math.min(prompt, usage.cacheReadTokens))
+    : 0;
+  const cachePrice = typeof cacheReadPrice === "number" && Number.isFinite(cacheReadPrice)
+    ? cacheReadPrice
+    : inputPrice;
+  const cost = ((prompt - cacheRead) * inputPrice + cacheRead * cachePrice + completion * outputPrice) / 1_000_000;
+  return Number.isFinite(cost) ? cost : null;
+}
 
 function sanitizeBoundedString(value: unknown, maxLen: number): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -155,7 +225,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-function extractJson(content: string): unknown {
+export function extractJson(content: string): unknown {
   let text = content.trim();
   const fence = /^```(?:json)?\s*([\s\S]*?)```$/i.exec(text);
   if (fence) text = fence[1]!.trim();
@@ -167,6 +237,42 @@ function extractJson(content: string): unknown {
   } catch {
     return null;
   }
+}
+
+/** Validate and sanitize model JSON text into a ModelDecision (no usage). */
+export function parseModelOutput(content: string, allowReload: boolean): ModelDecision {
+  const rawJson = extractJson(content);
+  const rawObject =
+    rawJson !== null && typeof rawJson === "object" && !Array.isArray(rawJson)
+      ? (rawJson as Record<string, unknown>)
+      : null;
+  const parsedInput = rawObject
+    ? {
+        ...rawObject,
+        proposedFindings: sanitizeProposedFindings(rawObject.proposedFindings),
+      }
+    : rawJson;
+  const parsed = ModelOutputSchema.safeParse(parsedInput);
+  if (!parsed.success) {
+    return {
+      plan: [],
+      done: false,
+      note: "invalid_model_output",
+      confidence: 0,
+      proposedFindings: [],
+    };
+  }
+  const out = parsed.data;
+  return {
+    plan: out.plan.filter((p) => {
+      if (p.action.kind === "reload" && !allowReload) return false;
+      return true;
+    }),
+    done: out.done,
+    note: out.note ? sanitizeForLog(out.note, 300) : undefined,
+    confidence: out.confidence,
+    proposedFindings: out.proposedFindings,
+  };
 }
 
 /**
@@ -207,26 +313,7 @@ export class OpenAICompatProvider implements ModelProvider {
     const timeoutMs = this.options.timeoutMs ?? 15000;
     const maxRetryDelay = this.options.maxRetryDelayMs ?? 5000;
 
-    const observationPayload: Record<string, unknown> = {
-      title: input.observation.title,
-      url: input.observation.url,
-      textSummary: input.observation.textSummary,
-      viewportCss: input.observation.viewportCss,
-    };
-    // Never serialize a probe placeholder when the observation has no probe (e.g. visual-only mode).
-    if (input.observation.probe !== null && input.observation.probe !== undefined) {
-      observationPayload.probe = input.observation.probe;
-    }
-    const untrusted = wrapUntrustedGameObservation(JSON.stringify(observationPayload));
-    const userText = [
-      `Goal: ${input.goal}`,
-      `Step: ${input.stepIndex}/${input.maxSteps}`,
-      `allowReload: ${input.allowReload}`,
-      `Memory (trusted summary): ${JSON.stringify(input.memory)}`,
-      `Observation:`,
-      untrusted,
-      `Return JSON only.`,
-    ].join("\n");
+    const userText = buildDecisionUserText(input);
 
     const userContent: unknown[] = [{ type: "text", text: userText }];
     if (input.screenshotDataUrl) {
@@ -236,9 +323,8 @@ export class OpenAICompatProvider implements ModelProvider {
     const body = {
       model: this.options.model,
       temperature: 0,
-      max_tokens: 400,
       messages: [
-        { role: "system", content: SYSTEM_PROMPT },
+        { role: "system", content: buildDecisionSystemPrompt(this.options.language) },
         { role: "user", content: userContent },
       ],
     };
@@ -289,7 +375,12 @@ export class OpenAICompatProvider implements ModelProvider {
 
         const json = (await res.json()) as {
           choices?: Array<{ message?: { content?: unknown } }>;
-          usage?: { prompt_tokens?: number; completion_tokens?: number };
+          usage?: {
+            prompt_tokens?: number;
+            completion_tokens?: number;
+            prompt_tokens_details?: { cached_tokens?: number };
+            prompt_cache_hit_tokens?: number;
+          };
         };
         const rawContent = json.choices?.[0]?.message?.content;
         let content = "";
@@ -299,46 +390,27 @@ export class OpenAICompatProvider implements ModelProvider {
             .map((part) => (typeof part === "object" && part && "text" in part ? String(part.text) : ""))
             .join("");
         }
+        const cacheReadTokens =
+          json.usage?.prompt_tokens_details?.cached_tokens ??
+          json.usage?.prompt_cache_hit_tokens;
         const usage = {
           promptTokens: json.usage?.prompt_tokens,
           completionTokens: json.usage?.completion_tokens,
-          costUsd: null as number | null,
+          cacheReadTokens,
+          costUsd: computeCostUsd(
+            {
+              promptTokens: json.usage?.prompt_tokens,
+              completionTokens: json.usage?.completion_tokens,
+              cacheReadTokens,
+            },
+            {
+              inputPrice: this.options.inputPrice,
+              outputPrice: this.options.outputPrice,
+              cacheReadPrice: this.options.cacheReadPrice,
+            },
+          ),
         };
-        const rawJson = extractJson(content);
-        const rawObject =
-          rawJson !== null && typeof rawJson === "object" && !Array.isArray(rawJson)
-            ? (rawJson as Record<string, unknown>)
-            : null;
-        const parsedInput = rawObject
-          ? {
-              ...rawObject,
-              proposedFindings: sanitizeProposedFindings(rawObject.proposedFindings),
-            }
-          : rawJson;
-        const parsed = ModelOutputSchema.safeParse(parsedInput);
-        if (!parsed.success) {
-          return {
-            plan: [],
-            done: false,
-            note: "invalid_model_output",
-            confidence: 0,
-            proposedFindings: [],
-            usage,
-          };
-        }
-        const out = parsed.data;
-        const plan = out.plan.filter((p) => {
-          if (p.action.kind === "reload" && !input.allowReload) return false;
-          return true;
-        });
-        return {
-          plan,
-          done: out.done,
-          note: out.note ? sanitizeForLog(out.note, 300) : undefined,
-          confidence: out.confidence,
-          proposedFindings: out.proposedFindings,
-          usage,
-        };
+        return { ...parseModelOutput(content, input.allowReload), usage };
       } catch (err) {
         if (err instanceof ProviderError) {
           if (err.code === "aborted") throw err;

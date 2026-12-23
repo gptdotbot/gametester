@@ -228,6 +228,7 @@ export class ExplorePolicy implements PlayPolicy {
       modelCalls: 1,
       promptTokens: decision.usage?.promptTokens,
       completionTokens: decision.usage?.completionTokens,
+      cacheReadTokens: decision.usage?.cacheReadTokens,
       costUsd: decision.usage?.costUsd ?? null,
     };
 
