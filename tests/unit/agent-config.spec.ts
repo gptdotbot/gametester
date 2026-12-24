@@ -109,6 +109,19 @@ describe("agent config store", () => {
     expect(profileCleared.activeConnectionId).toBe("local");
   });
 
+  it("allows manual reasoning effort for unknown capabilities without overruling known ones", () => {
+    const { save } = setup();
+    const selected = save({
+      ...base, connections, modelProfiles: [{ ...profiles[0]!, thinkingLevel: "xhigh" }],
+      activeProfileId: "fast",
+    });
+    expect(selected.thinkingLevel).toBe("xhigh");
+    expect(() => save({
+      ...base, connections,
+      modelProfiles: [{ ...profiles[0]!, thinkingLevel: "xhigh", thinkingLevels: ["low", "high"] }],
+      activeProfileId: "fast",
+    })).toThrow(/does not support thinking level/);
+  });
   it("assigns valid ids and rejects unknown active ids or profile connection bindings", () => {
     const { save, file } = setup();
     seeded(save);
