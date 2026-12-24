@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ActionOutcomeSchema } from "./action-outcome.js";
 
 const Base = {
   schemaVersion: z.literal(1),
@@ -96,6 +97,8 @@ const ActionResultEvent = z.object({
     .nullable()
     .optional(),
   error: z.string().nullable().optional(),
+  outcome: ActionOutcomeSchema.optional(),
+  guardObservationId: z.string().optional(),
   gameClockPausedMs: z.number().nonnegative().optional(),
 });
 
