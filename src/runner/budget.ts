@@ -402,7 +402,12 @@ export class BudgetTracker {
     return Math.max(0, this.modelAttemptsLimit() - this.attemptCount);
   }
 
-  check(): BudgetCheck {
+  /**
+   * The model count limits gate admission of new decisions and requests.
+   * Already-admitted actions may execute without consuming another model
+   * call, but wall/action/artifact/idle and hard cost checks remain active.
+   */
+  check(options: { committedDecision?: boolean } = {}): BudgetCheck {
     const elapsed = this.elapsedWallMs();
     if (elapsed >= this.config.maxWallMs) {
       return {
@@ -418,7 +423,7 @@ export class BudgetTracker {
         detail: `actions ${this.actionsCount} >= maxActions ${this.config.maxActions}`,
       };
     }
-    if (this.config.maxModelCalls > 0 && this.decisionCount >= this.config.maxModelCalls) {
+    if (!options.committedDecision && this.config.maxModelCalls > 0 && this.decisionCount >= this.config.maxModelCalls) {
       return {
         ok: false,
         reason: "budget_limit",
@@ -426,6 +431,7 @@ export class BudgetTracker {
       };
     }
     if (
+      !options.committedDecision &&
       this.config.maxModelAttempts !== undefined &&
       this.attemptCount >= this.config.maxModelAttempts
     ) {
