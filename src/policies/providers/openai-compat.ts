@@ -139,7 +139,7 @@ function compactMemoryForPrompt(memory: BoundedObservationContext["memory"]): Re
     out["findings"] = memory.findings.slice(-3).map((v) => clipped(String(v), 140) ?? "").filter(Boolean);
   }
   for (const key of ["learnedMechanics", "levelStrategy", "levelProgress"] as const) {
-    const value = clipped(memory[key], 500);
+    const value = clipped(memory[key], key === "learnedMechanics" ? 1300 : 700);
     if (value) out[key] = value;
   }
   return out;
@@ -438,10 +438,12 @@ export class OpenAICompatProvider implements ModelProvider {
       userContent.push({ type: "image_url", image_url: { url: input.screenshotDataUrl } });
     }
     history.push({ role: "user", content: userContent });
-    // Bound the sent history (stable prefix + at most 5 recent turns); drop
-    // oldest user/assistant pairs before sending so requests never grow.
+    // Keep the stable rules/goal and at most two recent decision pairs.
+    // The fresh observation and policy memory already carry actual outcomes,
+    // learned mechanics, strategy and failed moves; repeating old prompts
+    // and full raw assistant JSON only adds stale context.
     const trimHistory = (): void => {
-      const maxHistoryMessages = 12;
+      const maxHistoryMessages = 7;
       let excess = history!.length - maxHistoryMessages;
       if (excess <= 0) return;
       if (excess % 2 !== 0) excess += 1;
@@ -564,18 +566,18 @@ export class OpenAICompatProvider implements ModelProvider {
           ...(settledViaGate ? { budgetSettled: true } : {}),
         };
         const parsedDecision = parseModelOutput(content, input.allowReload);
-        history.push({ role: "assistant", content });
+        // Preserve only compact validated prior decisions; never retain raw
+        // model prose, repeated old observation summaries or old image bytes.
+        history[history.length - 1] = {
+          role: "user",
+          content: [{ type: "text", text: `Previous step ${input.stepIndex}, observation ${input.observation.observationId}. [screenshot omitted] See current memory for observed outcomes.` }],
+        };
+        history.push({ role: "assistant", content: JSON.stringify({
+          plan: parsedDecision.plan,
+          done: parsedDecision.done,
+          ...(parsedDecision.note ? { note: parsedDecision.note.slice(0, 160) } : {}),
+        }) });
         trimHistory();
-        for (let i = 2; i < history.length; i++) {
-          const item = history[i];
-          if (item?.role === "user" && Array.isArray(item.content)) {
-            item.content = item.content.flatMap((part) =>
-              part && typeof part === "object" && "type" in part && part.type === "image_url"
-                ? [{ type: "text", text: "[screenshot omitted]" }]
-                : [part],
-            );
-          }
-        }
         return { ...parsedDecision, usage };
       } catch (err) {
         // Any failed/timeout/aborted/malformed attempt keeps its reservation

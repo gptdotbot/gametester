@@ -817,6 +817,7 @@ function runBuildInfo(service: PlaytestService, runId: string) {
     buildVersion: snapshot?.buildVersion ?? null,
     buildLabel: snapshot?.buildLabel ?? null,
     testPlan: snapshot?.testPlan ?? null,
+    clockMode: snapshot?.preset.pauseGameClockDuringDecision ? "learning-paused" : "real-time",
   };
 }
 
@@ -1533,6 +1534,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
             const run = service.getRun(runId);
             sendJson(res, 200, {
               run,
+              clockMode: runBuildInfo(service, runId).clockMode,
               findingsCount: service.store.countFindings(runId),
               artifacts: service.store.listArtifacts(runId),
               history: getRunHistory(service, runId),

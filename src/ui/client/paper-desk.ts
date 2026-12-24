@@ -213,6 +213,7 @@ export const JS_PAPER_DESK = String.raw`
       var profile = deskProfile(project, r), done = isTerminal(r.state);
       var row = el('div', 'desk-device-row'), wrap = el('div', 'desk-device-copy'), caption = el('div', 'desk-device-caption');
       caption.append(el('strong', '', paperProfile(profile)), el('small', 'hint', profileDescription(profile)));
+      if (r.clockMode === 'learning-paused') caption.appendChild(el('small', 'hint', t('paper.clockLearning')));
       wrap.append(caption, progressMeter(done ? 1 : 0, 1, paperProfile(profile) + ': ' + paperStatus(r.state)));
       var icon = el('span', 'mode-icon');
       icon.appendChild(paperIcon(profile.hasTouch ? 'mobile' : 'desktop'));

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PNG } from "pngjs";
-import { encodeThumbnail } from "../../src/evidence/screenshots.js";
+import { encodeModelFrame } from "../../src/evidence/screenshots.js";
 import { withObservationId, type ActionSpec } from "../../src/contracts/action.js";
 import type { TelemetryEvent } from "../../src/drivers/chromium/telemetry.js";
 import { BUILTIN_PROFILES, type Profile, type Target } from "../../src/contracts/manifest.js";
@@ -90,8 +90,13 @@ describe("ChromiumDriver desktop", () => {
       expect(evidence.toString("ascii", 8, 12)).toBe("WEBP");
       const png = fs.readFileSync(path.join(runDir, obs.fullPngRelPath!));
       expect(driver.getLatestFullFrameDataUrl()).toBe("data:image/png;base64," + png.toString("base64"));
-      const jpeg = encodeThumbnail(PNG.sync.read(png), 960, 68);
+      const jpeg = encodeModelFrame(PNG.sync.read(png));
       expect(driver.getLatestFrameDataUrl()).toBe("data:image/jpeg;base64," + jpeg.buffer.toString("base64"));
+      const recovery = encodeModelFrame(PNG.sync.read(png), 92);
+      expect(driver.getLatestRecoveryFrameDataUrl()).toBe("data:image/jpeg;base64," + recovery.buffer.toString("base64"));
+      expect(jpeg.width).toBe(obs.viewportCss.width);
+      expect(jpeg.height).toBe(obs.viewportCss.height);
+      expect(capture).toHaveBeenCalledTimes(1);
       expect(obs.imagePixels).toEqual(obs.viewportCss);
     } finally {
       capture.mockRestore();

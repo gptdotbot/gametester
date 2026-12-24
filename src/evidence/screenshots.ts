@@ -14,7 +14,7 @@ export interface SavedImage {
 }
 
 export interface ModelFrame {
-  /** Model-sized JPEG data URL derived from the same captured frame (never persisted). */
+  /** Full CSS-pixel JPEG data URL derived from the same captured frame (never persisted). */
   dataUrl: string;
   width: number;
   height: number;
@@ -203,6 +203,36 @@ function getWebpTransformer(): typeof import("@napi-rs/image").Transformer {
   return webpTransformer;
 }
 
+/**
+ * Full CSS-pixel model image. Use the native encoder when available and fall
+ * back to jpeg-js without changing dimensions or sending a large PNG.
+ */
+export function encodeModelFrame(png: PNG, quality = 85, maxWidth = png.width): { buffer: Buffer; width: number; height: number } {
+  const pixels = maxWidth < png.width ? resizeThumbnail(png, maxWidth) : {
+    data: png.data, width: png.width, height: png.height,
+  };
+  let buffer: Buffer;
+  try {
+    buffer = getWebpTransformer().fromRgbaPixels(pixels.data, pixels.width, pixels.height).jpegSync(quality);
+    if (buffer.length < 4 || buffer[0] !== 0xff || buffer[1] !== 0xd8) throw new Error("Invalid JPEG output");
+  } catch {
+    buffer = Buffer.from(jpeg.encode(pixels, quality).data);
+  }
+  return { buffer, width: pixels.width, height: pixels.height };
+}
+
+export function pngToModelJpeg(pngBuffer: Buffer, quality = 85): Buffer | null {
+  try {
+    // Bound native and portable decoder allocation before reading the image.
+    if (pngBuffer.length < 24 || pngBuffer.toString("hex", 0, 8) !== "89504e470d0a1a0a") return null;
+    const width = pngBuffer.readUInt32BE(16), height = pngBuffer.readUInt32BE(20);
+    if (width < 1 || height < 1 || width > 4096 || height > 4096) return null;
+    return encodeModelFrame(PNG.sync.read(pngBuffer), quality).buffer;
+  } catch {
+    return null;
+  }
+}
+
 function encodeWebp(pixels: ThumbnailPixels): Buffer {
   return getWebpTransformer().fromRgbaPixels(pixels.data, pixels.width, pixels.height).webpSync(65);
 }
@@ -276,7 +306,7 @@ export class ScreenshotManager {
       observationId: string;
       seq: number;
       critical?: boolean;
-      /** Encode a model-sized JPEG from this same decoded frame (max width 960). */
+      /** Encode a full-resolution model JPEG from the same decoded frame. */
       includeModelFrame?: boolean;
       modelFrameMaxWidth?: number;
       modelFrameQuality?: number;
@@ -294,7 +324,7 @@ export class ScreenshotManager {
     // the model's current visual input intact without a second browser capture.
     const modelFrame: ModelFrame | null = opts.includeModelFrame
       ? (() => {
-          const frame = encodeThumbnail(png, opts.modelFrameMaxWidth ?? 960, opts.modelFrameQuality ?? 68);
+          const frame = encodeModelFrame(png, opts.modelFrameQuality ?? 85, opts.modelFrameMaxWidth ?? png.width);
           return {
             dataUrl: `data:image/jpeg;base64,${frame.buffer.toString("base64")}`,
             width: frame.width,

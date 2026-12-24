@@ -17,7 +17,7 @@ import type { ResolvedTarget } from "../../target/resolver.js";
 import { evaluateEgress } from "../../security/egress.js";
 import { sanitizeForLog, redactUrl } from "../../security/redaction.js";
 import { sanitizeUntrustedText } from "../../security/policy.js";
-import { ScreenshotManager } from "../../evidence/screenshots.js";
+import { pngToModelJpeg, ScreenshotManager } from "../../evidence/screenshots.js";
 import { writeFileAtomic } from "../../util/atomic-file.js";
 import type { BrowserDriver, ObserveOptions } from "../driver.js";
 import { TargetUnreachableError, UnsafeNavigationError } from "../driver.js";
@@ -196,7 +196,15 @@ export class ChromiumDriver implements BrowserDriver {
     return this.lastObserveTiming;
   }
 
-  /** Full-resolution CSS-pixel PNG fallback, bounded by maxBytes. */
+  /** Higher-quality same-frame recovery JPEG; computed only on demand. */
+  getLatestRecoveryFrameDataUrl(maxBytes = 2_000_000): string | null {
+    if (!this.latestFramePng) return null;
+    const jpeg = pngToModelJpeg(this.latestFramePng, 92);
+    if (!jpeg || jpeg.byteLength * 4 / 3 + 64 > maxBytes) return null;
+    return `data:image/jpeg;base64,${jpeg.toString("base64")}`;
+  }
+
+  /** Full-resolution CSS-pixel PNG for lossless evidence/debugging, not model requests. */
   getLatestFullFrameDataUrl(maxBytes = 2_000_000): string | null {
     const png = this.latestFramePng;
     if (!png || png.byteLength > maxBytes) return null;
@@ -678,32 +686,32 @@ export class ChromiumDriver implements BrowserDriver {
   }
 
   /** Pause the replay virtual clock at the current fake time (baseline = initial observation). */
-  async pauseReplayClock(): Promise<void> {
+  async pauseReplayClock(signal?: AbortSignal): Promise<void> {
     if (!this.options.replayVirtualClock || !this.page || this.replayClockPaused) return;
-    const now = await this.currentReplayClockMs();
+    const now = await this.currentReplayClockMs(signal);
     try {
-      await this.page.clock.pauseAt(now);
+      await raceAbort(this.page.clock.pauseAt(now), signal);
     } catch (err) {
       // Between reading Date.now() and the pause RPC, a running mock clock
       // can advance past the sample. Playwright pauses it before rejecting
       // that stale timestamp. Retry once at its now-paused current time.
       if (!(err instanceof Error) || !err.message.includes("Cannot fast-forward to the past")) throw err;
-      await this.page.clock.pauseAt(await this.currentReplayClockMs());
+      await raceAbort(this.page.clock.pauseAt(await this.currentReplayClockMs(signal)), signal);
     }
     this.replayClockPaused = true;
   }
 
   /** Resume the replay virtual clock so page load/readiness runs naturally. */
-  async resumeReplayClock(): Promise<void> {
+  async resumeReplayClock(signal?: AbortSignal): Promise<void> {
     if (!this.options.replayVirtualClock || !this.page || !this.replayClockPaused) return;
-    await this.page.clock.resume();
+    await raceAbort(this.page.clock.resume(), signal);
     this.replayClockPaused = false;
   }
 
   /** Current replay virtual-clock timestamp (ms). */
-  async currentReplayClockMs(): Promise<number> {
+  async currentReplayClockMs(signal?: AbortSignal): Promise<number> {
     if (!this.page) return 0;
-    return await this.page.evaluate(() => Date.now());
+    return await raceAbort(this.page.evaluate(() => Date.now()), signal);
   }
 
   /** Restore a recorded session's calendar time before its page reload. */

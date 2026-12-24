@@ -16,6 +16,7 @@ const RunStartedEvent = z.object({
   targetId: z.string(),
   scenarioId: z.string(),
   presetId: z.string(),
+  clockMode: z.enum(["real-time", "learning-paused"]).optional(),
 });
 
 const RunCheckpointEvent = z.object({
@@ -65,6 +66,7 @@ const ModelDecisionEvent = z.object({
   completionTokens: z.number().int().nonnegative().optional(),
   inputBytes: z.number().int().nonnegative().optional(),
   costKind: z.string().optional(),
+  gameClockPausedMs: z.number().nonnegative().optional(),
 });
 
 const ActionIntentEvent = z.object({
@@ -74,6 +76,7 @@ const ActionIntentEvent = z.object({
   input: z.unknown(),
   policySource: z.string(),
   description: z.string().optional(),
+  gameClockPausedMs: z.number().nonnegative().optional(),
 });
 
 const ActionResultEvent = z.object({
@@ -88,6 +91,7 @@ const ActionResultEvent = z.object({
     .nullable()
     .optional(),
   error: z.string().nullable().optional(),
+  gameClockPausedMs: z.number().nonnegative().optional(),
 });
 
 const ConsoleEvent = z.object({

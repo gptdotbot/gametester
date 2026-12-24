@@ -126,7 +126,7 @@ describe("compact bounded exploration context", () => {
     expect(assistedProvider.inputs[0]!.observation.probe).toEqual({ screen: "menu" });
   });
 
-  it("uses a model-sized frame by default and requests full-resolution fallback after invalid/low-confidence output", async () => {
+  it("uses the native-size JPEG and lazily requests a higher-quality JPEG after invalid output", async () => {
     const provider = new CapturingProvider([
       { plan: [], done: false, note: "invalid_model_output", confidence: 0 },
       { plan: [{ action: { kind: "wait", durationMs: 100 } }], confidence: 0.9 },
@@ -134,12 +134,12 @@ describe("compact bounded exploration context", () => {
     const policy = new ExplorePolicy({ provider });
     const base = policyContext({
       currentFrameDataUrl: "data:image/jpeg;base64,MODEL",
-      fullFrameDataUrl: "data:image/png;base64,FULL",
+      recoveryFrameDataUrl: () => "data:image/jpeg;base64,HIGHQUALITY",
     });
     await policy.decide(base);
     expect(provider.inputs[0]!.screenshotDataUrl).toBe("data:image/jpeg;base64,MODEL");
     await policy.decide(base);
-    expect(provider.inputs[1]!.screenshotDataUrl).toBe("data:image/png;base64,FULL");
+    expect(provider.inputs[1]!.screenshotDataUrl).toBe("data:image/jpeg;base64,HIGHQUALITY");
     await policy.decide(base);
     expect(provider.inputs[2]!.screenshotDataUrl).toBe("data:image/jpeg;base64,MODEL");
   });
@@ -225,7 +225,9 @@ describe("compact bounded exploration context", () => {
       expect(decision.usage?.costKind).toBe("estimate");
     }
     const last = bodies[bodies.length - 1]!;
-    expect(last.messages.length).toBeLessThanOrEqual(12);
+    expect(last.messages.length).toBeLessThanOrEqual(7);
+    expect(JSON.stringify(last.messages[1])).toContain("Reach level 2");
+    expect(JSON.stringify(last.messages).match(/image_url/g)?.length).toBe(2); // one image part, with URL key
     expect(last.messages[0]!.role).toBe("system");
     // Older user turns no longer carry image payloads.
     const oldUser = last.messages[2] as { role: string; content: Array<{ type: string; text?: string }> };

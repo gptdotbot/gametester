@@ -434,6 +434,7 @@ export class PlaytestService {
       /** Internal provenance-preserving options for reruns of an existing frozen lineage. */
       frozenModelConfig?: FrozenModelConfig;
       frozenAnalysisCacheKey?: string | null;
+      frozenLearningClock?: boolean;
       testPlan?: RunSnapshot["testPlan"];
     } = {},
   ): StartRunBatchResult {
@@ -483,6 +484,14 @@ export class PlaytestService {
     const basePreset = parsed.presets.get(presetId);
     if (!basePreset) throw new InvalidInputError(`Unknown preset: ${presetId}`);
     const preset = scalePreset(basePreset, durationMinutes);
+    const sourcePreset = input.resumeFromRunId ? this.store.getRunSnapshot(input.resumeFromRunId)?.preset : undefined;
+    const frozenClock = sourcePreset ? sourcePreset.pauseGameClockDuringDecision === true : opts.frozenLearningClock;
+    const learningClock = frozenClock ?? (preset.pauseGameClockDuringDecision === true);
+    const resolvedPreset = learningClock === (preset.pauseGameClockDuringDecision === true)
+      ? preset : { ...preset, pauseGameClockDuringDecision: learningClock };
+    if (learningClock && (scenario.mode !== "explore" || target.type === "https-url")) {
+      throw new InvalidInputError("Learning clock requires local exploratory gameplay");
+    }
     if (scenario.mode === "explore" && preset.maxModelCalls < 1) {
       throw new InvalidInputError("Explore scenario requires preset.maxModelCalls >= 1");
     }
@@ -587,7 +596,7 @@ export class PlaytestService {
         target,
         scenario,
         profile,
-        preset,
+        preset: resolvedPreset,
         routeSteps,
         routeStartState,
         routeSessionBoundaries,
@@ -625,7 +634,7 @@ export class PlaytestService {
         routeSessionClocks,
         ...(input.buildVersion !== undefined ? { buildVersion: input.buildVersion, buildDigest } : {}),
         profile,
-        preset,
+        preset: resolvedPreset,
         permissions: { allowReload: scenario.allowReload },
         modelConfig,
         analysisCacheKey,
@@ -855,6 +864,7 @@ export class PlaytestService {
     }
     const metrics: ReportMetrics = {
       elapsedWallMs: run.elapsedWallMs,
+      clockMode: preset.pauseGameClockDuringDecision ? "learning-paused" : "real-time",
       actionsCount: run.actionsCount,
       modelCallsCount: run.modelCallsCount,
       artifactBytes: run.artifactBytes,
@@ -1077,6 +1087,13 @@ export class PlaytestService {
       }
       const sourceRun = typeof ev["runId"] === "string" ? ev["runId"] : "";
       const type = typeof ev["type"] === "string" ? ev["type"] : "";
+      // Learning timelines mark the cumulative host pause duration on action
+      // events. Remove it from offsets used for replay, never from real wall
+      // time budgets or reports.
+      const eventTime = typeof ev["tMs"] === "number" && Number.isFinite(ev["tMs"])
+        ? Math.max(0, ev["tMs"] - (typeof ev["gameClockPausedMs"] === "number" && Number.isFinite(ev["gameClockPausedMs"])
+          ? Math.max(0, ev["gameClockPausedMs"]) : 0))
+        : null;
       if (type === "run.started") {
         // Each run segment starts a fresh page; timing offsets are relative to
         // that segment's first observation.
@@ -1114,7 +1131,7 @@ export class PlaytestService {
           ...(typeof ev["description"] === "string" && ev["description"] ? { description: ev["description"] } : {}),
           runId: sourceRun,
           segmentStart: pendingSegmentStart,
-          intentTMs: typeof ev["tMs"] === "number" && Number.isFinite(ev["tMs"]) ? ev["tMs"] : null,
+          intentTMs: eventTime,
           timingBaseTMs: segmentFirstObsTMs,
           timingBaseUtcMs: segmentFirstObsUtcMs,
           resultTMs: null,
@@ -1146,7 +1163,7 @@ export class PlaytestService {
           observationBefore: typeof ev["observationBefore"] === "string" ? ev["observationBefore"] : null,
           observationAfter: typeof ev["observationAfter"] === "string" ? ev["observationAfter"] : null,
         };
-        rec.resultTMs = typeof ev["tMs"] === "number" && Number.isFinite(ev["tMs"]) ? ev["tMs"] : null;
+        rec.resultTMs = eventTime;
       }
     }
     const steps: RouteStep[] = [];
@@ -1218,7 +1235,7 @@ export class PlaytestService {
     // segments preserve recorded wall-clock offsets via the virtual clock so
     // level timers match without waiting the original hour.
     const firstBoundary = sessionBoundaries[0];
-    if (firstBoundary !== undefined) {
+    if (firstBoundary !== undefined && !snapshot?.preset.pauseGameClockDuringDecision) {
       for (let i = 0; i < firstBoundary; i++) {
         delete (steps[i] as { timing?: unknown }).timing;
       }
@@ -1332,6 +1349,7 @@ export class PlaytestService {
             // manifest/fake derivation instead of resolving mutable Studio.
             frozenModelConfig: frozenConfigFromSnapshot(firstSnapshot.manifest, firstSnapshot.modelConfig),
             frozenAnalysisCacheKey: firstSnapshot.analysisCacheKey ?? null,
+            frozenLearningClock: firstSnapshot.preset.pauseGameClockDuringDecision === true,
             testPlan: firstSnapshot.testPlan,
           }
         : {},

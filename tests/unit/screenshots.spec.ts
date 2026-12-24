@@ -9,6 +9,7 @@ import {
   computeDHash,
   downsampleGray,
   encodeThumbnail,
+  encodeModelFrame,
   encodeEvidenceThumbnail,
   hammingDistance,
 } from "../../src/evidence/screenshots.js";
@@ -92,7 +93,8 @@ describe("ScreenshotManager", () => {
     expect(second.canonicalRelPath).toBe(first.thumb!.relPath);
     expect(second.modelFrame).toEqual(first.modelFrame);
     expect(first.modelFrame?.dataUrl).toBe("data:image/jpeg;base64," +
-      encodeThumbnail(PNG.sync.read(png), 960, 68).buffer.toString("base64"));
+      encodeModelFrame(PNG.sync.read(png)).buffer.toString("base64"));
+    expect(first.modelFrame?.scale).toBe(1);
     expect(first.modelFrame?.coordinateSpace).toBe("css-viewport");
   });
 
