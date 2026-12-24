@@ -33,6 +33,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
+    "@napi-rs/image": "1.16.1",
     "archiver": "^8.0.0",
     "commander": "^15.1.0",
     "jpeg-js": "^0.4.4",

@@ -1,12 +1,15 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { PNG } from "pngjs";
+import { Transformer } from "@napi-rs/image";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   ScreenshotManager,
   computeDHash,
   downsampleGray,
   encodeThumbnail,
+  encodeEvidenceThumbnail,
   hammingDistance,
 } from "../../src/evidence/screenshots.js";
 import { removeDir, tempDir } from "../helpers.js";
@@ -74,14 +77,23 @@ describe("ScreenshotManager", () => {
     dirs.push(dir);
     const mgr = new ScreenshotManager(dir, 10_000_000);
     const png = makePng(80, 80, (x) => (x < 40 ? [10, 10, 10] : [240, 240, 240]));
-    const first = mgr.savePng(png, { observationId: "obs_000001", seq: 1 });
-    const second = mgr.savePng(png, { observationId: "obs_000002", seq: 2 });
+    const first = mgr.savePng(png, { observationId: "obs_000001", seq: 1, includeModelFrame: true });
+    const second = mgr.savePng(png, { observationId: "obs_000002", seq: 2, includeModelFrame: true });
     expect(first.duplicate).toBe(false);
-    expect(first.thumb?.relPath).toBe("artifacts/obs_000001_thumb.jpg");
+    expect(first.thumb?.relPath).toBe("artifacts/obs_000001_thumb.webp");
     expect(second.duplicate).toBe(true);
     expect(second.thumb).toBeNull();
     expect(mgr.savedCount).toBe(1);
-    expect(fs.existsSync(path.join(dir, first.thumb!.relPath))).toBe(true);
+    const bytes = fs.readFileSync(path.join(dir, first.thumb!.relPath));
+    expect(bytes.toString("ascii", 0, 4)).toBe("RIFF");
+    expect(bytes.toString("ascii", 8, 12)).toBe("WEBP");
+    expect(first.thumb!.bytes).toBe(bytes.byteLength);
+    expect(first.thumb!.sha256).toBe(crypto.createHash("sha256").update(bytes).digest("hex"));
+    expect(second.canonicalRelPath).toBe(first.thumb!.relPath);
+    expect(second.modelFrame).toEqual(first.modelFrame);
+    expect(first.modelFrame?.dataUrl).toBe("data:image/jpeg;base64," +
+      encodeThumbnail(PNG.sync.read(png), 960, 68).buffer.toString("base64"));
+    expect(first.modelFrame?.coordinateSpace).toBe("css-viewport");
   });
 
   it("forces full PNG storage for critical observations", () => {
@@ -93,19 +105,67 @@ describe("ScreenshotManager", () => {
     const critical = mgr.savePng(png, { observationId: "obs_000002", seq: 2, critical: true });
     expect(critical.duplicate).toBe(false);
     expect(critical.full?.relPath).toBe("artifacts/obs_000002_full.png");
-    expect(fs.existsSync(path.join(dir, critical.full!.relPath))).toBe(true);
+    const full = fs.readFileSync(path.join(dir, critical.full!.relPath));
+    expect(full).toEqual(png);
+    expect(critical.full?.sha256).toBe(crypto.createHash("sha256").update(png).digest("hex"));
+    expect(critical.thumb?.relPath).toMatch(/_thumb\.webp$/);
   });
 
   it("drops new screenshots once the disk quota is exhausted and counts drops", () => {
     const dir = tempDir("gqa-shots-");
     dirs.push(dir);
-    const mgr = new ScreenshotManager(dir, 1024);
+    const mgr = new ScreenshotManager(dir, 16);
     const png = makePng(400, 400, (x, y) => [(x * 3) % 256, (y * 5) % 256, 90]);
-    const r1 = mgr.savePng(png, { observationId: "obs_000001", seq: 1 });
+    const r1 = mgr.savePng(png, { observationId: "obs_000001", seq: 1, includeModelFrame: true });
     expect(r1.dropped).toBe(true);
     expect(mgr.droppedCount).toBe(1);
     expect(mgr.totalBytes).toBe(0);
+    expect(r1.modelFrame?.dataUrl).toMatch(/^data:image\/jpeg;base64,/);
     expect(fs.existsSync(path.join(dir, "artifacts"))).toBe(true);
     expect(fs.readdirSync(path.join(dir, "artifacts"))).toHaveLength(0);
+  });
+});
+
+describe("evidence WebP codec", () => {
+  it("uses actual WebP bytes for quota and never partially writes a critical frame", () => {
+    const dir = tempDir("gqa-webp-quota-");
+    dirs.push(dir);
+    const png = makePng(90, 70, (x, y) => [x * 2, y * 2, 120]);
+    const quota = encodeEvidenceThumbnail(PNG.sync.read(png)).buffer.length;
+    const mgr = new ScreenshotManager(dir, quota);
+    const first = mgr.savePng(png, { observationId: "obs_000001", seq: 1 });
+    const critical = mgr.savePng(png, { observationId: "obs_000002", seq: 2, critical: true });
+    expect(first.thumb!.bytes).toBe(quota);
+    expect(mgr.totalBytes).toBe(quota);
+    expect(critical).toMatchObject({ dropped: true, thumb: null, full: null });
+    expect(fs.readdirSync(path.join(dir, "artifacts"))).toEqual(["obs_000001_thumb.webp"]);
+  });
+  it("encodes a real WebP at the legacy dimensions without changing the JPEG model frame", () => {
+    const frame = PNG.sync.read(makePng(1440, 900, (x, y) => [x % 256, y % 256, 100]));
+    const webp = encodeEvidenceThumbnail(frame);
+    const metadata = new Transformer(webp.buffer).metadataSync();
+    expect(webp.extension).toBe("webp");
+    expect([webp.width, webp.height]).toEqual([540, 338]);
+    expect([metadata.width, metadata.height]).toEqual([540, 338]);
+  });
+
+  it.each(["throws", "invalid output"])("writes a real JPEG fallback when WebP %s", (failure) => {
+    const dir = tempDir("gqa-webp-fallback-");
+    dirs.push(dir);
+    const png = makePng(90, 70, (x, y) => [x, y, 120]);
+    const mgr = new ScreenshotManager(dir, 100_000, 2, (frame) =>
+      encodeEvidenceThumbnail(frame, () => {
+        if (failure === "throws") throw new Error("encoder unavailable");
+        return Buffer.from("not WebP");
+      }),
+    );
+    const saved = mgr.savePng(png, { observationId: "obs_000001", seq: 1, critical: true, includeModelFrame: true });
+    expect(saved.thumb?.relPath).toBe("artifacts/obs_000001_thumb.jpg");
+    const bytes = fs.readFileSync(path.join(dir, saved.thumb!.relPath));
+    expect(bytes).toEqual(encodeThumbnail(PNG.sync.read(png)).buffer);
+    expect(bytes.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+    expect(saved.modelFrame?.dataUrl).toMatch(/^data:image\/jpeg;base64,/);
+    expect(fs.readFileSync(path.join(dir, saved.full!.relPath))).toEqual(png);
+    expect(mgr.totalBytes).toBe(bytes.length + png.length);
   });
 });

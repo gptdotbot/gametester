@@ -189,7 +189,13 @@ describe("run control, idempotency, quota and export", () => {
       fs.readFileSync(path.join(dataDir, "runs", run.runId, "metrics.json"), "utf-8"),
     ) as { screenshotsDropped: number; screenshotsSaved: number };
     expect(metrics.screenshotsDropped).toBeGreaterThan(0);
-    expect(metrics.screenshotsSaved).toBe(0);
+    // A smaller WebP thumbnail may fit where the previous JPEG did not.
+    // Assert the actual byte quota and artifact count, not a codec-dependent zero.
+    const images = service.store.listArtifacts(run.runId).filter(a => a.kind === "thumbnail" || a.kind === "issue_png");
+    expect(images.reduce((sum, a) => sum + a.bytes, 0)).toBeLessThanOrEqual(
+      service.store.getRunSnapshot(run.runId)!.preset.maxArtifactBytes,
+    );
+    expect(metrics.screenshotsSaved).toBe(images.filter(a => a.kind === "thumbnail").length);
     expect(fs.existsSync(path.join(dataDir, "runs", run.runId, "report.md"))).toBe(true);
   }, 60000);
 
@@ -272,9 +278,11 @@ describe("run control, idempotency, quota and export", () => {
     expect(thumb).toBeTruthy();
     const thumbView = service.getArtifact(run.runId, thumb!.artifactId);
     expect(thumbView.preview.type).toBe("image");
-    expect(thumbView.preview.dataUri).toMatch(/^data:image\/(webp|jpeg);base64,/);
+    expect(thumbView.preview.dataUri).toMatch(/^data:image\/webp;base64,/);
     const thumbResource = service.readArtifactResource(run.runId, thumb!.artifactId);
-    expect(["image/webp", "image/jpeg"]).toContain(thumbResource.mimeType);
+    expect(thumbResource.mimeType).toBe("image/webp");
+    expect(entries).toContain(thumb!.relPath);
+    expect(Buffer.from(thumbResource.blobBase64!, "base64").toString("ascii", 8, 12)).toBe("WEBP");
     expect(thumbResource.blobBase64?.length).toBeGreaterThan(100);
 
     const reportResource = service.readReportResource(run.runId);

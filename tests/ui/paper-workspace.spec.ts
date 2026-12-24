@@ -109,6 +109,22 @@ it("uses the real Paper planner, versioned builds, saved plans, queued batches, 
       ["desktop", "passed", "verified_pass", 0], ["mobile-portrait", "passed", "verified_pass", 0],
     ]);
     await visible(page, "#desk-result a[download]");
+    for (const run of runs) {
+      const thumb = service.store.listArtifacts(run.runId).find(a => a.kind === "thumbnail")!;
+      expect(thumb.mime).toBe("image/webp");
+      const thumbnailUrl = server.url + "/api/runs/" + run.runId + "/artifacts/" + thumb.artifactId;
+      const imageResponse = await page.request.get(thumbnailUrl);
+      expect(imageResponse.headers()["content-type"]).toBe("image/webp");
+      expect((await imageResponse.body()).toString("ascii", 8, 12)).toBe("WEBP");
+      const decoded = await page.evaluate(async (src) => {
+        const img = new Image();
+        img.src = src;
+        await img.decode();
+        return img.naturalWidth;
+      }, thumbnailUrl);
+      expect(decoded).toBeGreaterThan(0);
+      expect(decoded).toBeLessThanOrEqual(540);
+    }
     const archive = await page.request.get(server.url + "/api/batches/" + rerunId + "/archive");
     expect(archive.ok()).toBe(true);
     const zip = await archive.body();

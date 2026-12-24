@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { PNG } from "pngjs";
+import { encodeThumbnail } from "../../src/evidence/screenshots.js";
 import { withObservationId, type ActionSpec } from "../../src/contracts/action.js";
 import type { TelemetryEvent } from "../../src/drivers/chromium/telemetry.js";
 import { BUILTIN_PROFILES, type Profile, type Target } from "../../src/contracts/manifest.js";
@@ -74,6 +76,28 @@ async function performHint(driver: ChromiumDriver, obs: Observation): Promise<Ob
 }
 
 describe("ChromiumDriver desktop", () => {
+  it("takes one PNG capture and derives WebP evidence and JPEG model input from it", async () => {
+    const { driver, runDir } = await setup(path.join(FIXTURES_DIR, "dom-menu-game"), "desktop");
+    const capture = vi.spyOn(driver["page"]!, "screenshot");
+    const cdp = vi.spyOn(driver["cdp"]!, "send");
+    try {
+      const obs = await driver.observe({ critical: true });
+      expect(capture).toHaveBeenCalledTimes(1);
+      expect(capture).toHaveBeenCalledWith({ type: "png", scale: "css" });
+      expect(cdp.mock.calls.some(([method]) => method === "Page.captureScreenshot")).toBe(false);
+      const evidence = fs.readFileSync(path.join(runDir, obs.screenshotRelPath!));
+      expect(obs.screenshotRelPath).toMatch(/_thumb\.webp$/);
+      expect(evidence.toString("ascii", 8, 12)).toBe("WEBP");
+      const png = fs.readFileSync(path.join(runDir, obs.fullPngRelPath!));
+      expect(driver.getLatestFullFrameDataUrl()).toBe("data:image/png;base64," + png.toString("base64"));
+      const jpeg = encodeThumbnail(PNG.sync.read(png), 960, 68);
+      expect(driver.getLatestFrameDataUrl()).toBe("data:image/jpeg;base64," + jpeg.buffer.toString("base64"));
+      expect(obs.imagePixels).toEqual(obs.viewportCss);
+    } finally {
+      capture.mockRestore();
+      cdp.mockRestore();
+    }
+  });
   it("navigates the DOM menu with real mouse taps", async () => {
     const { driver } = await setup(path.join(FIXTURES_DIR, "dom-menu-game"), "desktop");
     let obs = await driver.observe();

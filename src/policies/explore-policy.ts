@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { ActionSpecSchema, actionSignature, type ActionSpec } from "../contracts/action.js";
 import type { ObservationMode } from "../contracts/manifest.js";
 import { safeJoin } from "../security/paths.js";
+import { evidenceWebpToJpeg } from "../evidence/screenshots.js";
 import { StuckDetector } from "./stuck-detector.js";
 import type {
   PlannedAction,
@@ -103,8 +104,11 @@ export class ExplorePolicy implements PlayPolicy {
       const full = safeJoin(ctx.runDir, rel);
       const stat = fs.statSync(full);
       if (stat.size > this.screenshotMaxBytes) return null;
-      const data = fs.readFileSync(full);
-      const mime = rel.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+      const extension = rel.toLowerCase();
+      const stored = fs.readFileSync(full);
+      const data = extension.endsWith(".webp") ? evidenceWebpToJpeg(stored) : stored;
+      if (!data || data.byteLength > this.screenshotMaxBytes) return null;
+      const mime = extension.endsWith(".png") ? "image/png" : "image/jpeg";
       return `data:${mime};base64,${data.toString("base64")}`;
     } catch {
       return null;
