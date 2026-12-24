@@ -274,7 +274,7 @@ export async function callTool(
             presetId: input.presetId,
             idempotencyKey: input.idempotencyKey ?? null,
           },
-          { requireLiveWorker: true },
+          { requireLiveWorker: true, guidedStart: true },
         );
         return ok({
           runId: result.run.runId,
@@ -349,6 +349,7 @@ export async function callTool(
         const input = RunTestPlanInput.parse(args);
         const result = service.runTestPlan(input.planId, {
           idempotencyKey: input.idempotencyKey ?? undefined,
+          guidedStart: true,
         });
         return ok({
           batchId: result.batchId,
