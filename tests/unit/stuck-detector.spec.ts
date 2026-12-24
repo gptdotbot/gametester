@@ -24,9 +24,12 @@ describe("StuckDetector", () => {
 
     det.record({ visualHash: H1 }, "reload", true);
     det.record({ visualHash: H1 }, "tap:f", true);
-    const giveUp = det.record({ visualHash: H1 }, "tap:g", true);
-    expect(giveUp.stuck).toBe(true);
-    expect(giveUp.recovery).toBe("give_up");
+    const replan = det.record({ visualHash: H1 }, "tap:g", true);
+    expect(replan.stuck).toBe(true);
+    expect(replan.recovery).toBe("replan");
+    det.record({ visualHash: H1 }, "tap:h", true);
+    det.record({ visualHash: H1 }, "tap:i", true);
+    expect(det.record({ visualHash: H1 }, "tap:j", true).recovery).toBe("replan");
   });
 
   it("skips reload when reload is not allowed", () => {
@@ -34,7 +37,7 @@ describe("StuckDetector", () => {
     const first = det.record({ visualHash: H1 }, "tap:a", false);
     expect(first.recovery).toBe("alternative_input");
     const second = det.record({ visualHash: H1 }, "tap:b", false);
-    expect(second.recovery).toBe("give_up");
+    expect(second.recovery).toBe("replan");
   });
 
   it("detects repeated identical action loops even when hash comparison triggers", () => {

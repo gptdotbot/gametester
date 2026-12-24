@@ -111,6 +111,13 @@ describe("independent playtime/model/attempt/cost limits", () => {
     }
   });
 
+  it("does not bypass a hard cost cap while executing a committed decision", () => {
+    const tracker = cappedTracker(0.01);
+    expect(tracker.tryConsumeModelAttempt(0.01).ok).toBe(true);
+    expect(tracker.check({ committedDecision: true })).toMatchObject({ ok: false, reason: "cost_limit" });
+    expect(tracker.tryConsumeModelAttempt(0.001)).toMatchObject({ ok: false, reason: "cost_limit" });
+  });
+
   it("separates decision and provider-attempt budgets including retries", () => {
     const tracker = new BudgetTracker({
       maxWallMs: 10_000,

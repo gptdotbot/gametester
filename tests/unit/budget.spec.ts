@@ -53,6 +53,19 @@ describe("BudgetTracker", () => {
     expect(tracker.remainingModelCalls()).toBe(0);
   });
 
+  it("allows the final admitted decision's actions but not another model request", () => {
+    const { tracker } = makeTracker({ maxModelCalls: 1 });
+    expect(tracker.tryConsumeModelAttempt()).toEqual({ ok: true });
+    tracker.recordDecision();
+    expect(tracker.check().ok).toBe(false);
+    expect(tracker.check({ committedDecision: true }).ok).toBe(true);
+    expect(tracker.tryConsumeModelAttempt().ok).toBe(false);
+    tracker.recordAction();
+    tracker.recordAction();
+    tracker.recordAction();
+    expect(tracker.check({ committedDecision: true }).ok).toBe(false);
+  });
+
   it("keeps model attempt budget errors distinct when maxActions is exhausted", () => {
     const { tracker } = makeTracker({ maxActions: 1, maxModelCalls: 2 });
     tracker.recordAction();
