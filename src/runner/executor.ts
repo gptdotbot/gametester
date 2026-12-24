@@ -30,6 +30,7 @@ import {
 } from "../drivers/driver.js";
 import type { PerfSamplePayload } from "../drivers/chromium/telemetry.js";
 import { ExplorePolicy } from "../policies/explore-policy.js";
+import { classifyActionOutcome, recordObservedAction, refreshObservedMemory } from "../policies/observed-state.js";
 import type {
   PlayPolicy,
   PolicyContext,
@@ -509,10 +510,15 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
     }
     try {
       const restored = JSON.parse(fs.readFileSync(path.join(prevRunDir, "memory.json"), "utf-8")) as Partial<PolicyMemory>;
-      for (const key of ["learnedMechanics", "levelStrategy", "levelProgress"] as const) if (typeof restored[key] === "string") memory[key] = restored[key]!.slice(0, 5000);
-      memory.lastSteps = Array.isArray(restored.lastSteps) ? restored.lastSteps.filter((s): s is string => typeof s === "string").slice(-20) : memory.lastSteps;
-      memory.failedMoves = Array.isArray(restored.failedMoves) ? restored.failedMoves.filter((s): s is string => typeof s === "string").slice(-15) : [];
-      memory.knownControls = Array.isArray(restored.knownControls) ? restored.knownControls.filter((s): s is string => typeof s === "string") : memory.knownControls;
+      // A resumed browser can start in a different scene. Restore general model
+      // hypotheses, not old coordinates or old level/progress assertions.
+      if (typeof restored.learnedMechanics === "string") memory.learnedMechanics = restored.learnedMechanics.slice(0, 4000);
+      if (scenario.mode !== "explore") {
+        for (const key of ["levelStrategy", "levelProgress"] as const) if (typeof restored[key] === "string") memory[key] = restored[key]!.slice(0, 5000);
+        memory.lastSteps = Array.isArray(restored.lastSteps) ? restored.lastSteps.filter((s): s is string => typeof s === "string").slice(-20) : memory.lastSteps;
+        memory.failedMoves = Array.isArray(restored.failedMoves) ? restored.failedMoves.filter((s): s is string => typeof s === "string").slice(-15) : [];
+        memory.knownControls = Array.isArray(restored.knownControls) ? restored.knownControls.filter((s): s is string => typeof s === "string") : memory.knownControls;
+      }
     } catch { /* Previous memory is optional. */ }
     const prevRawTimeline = path.join(prevRunDir, "timeline.jsonl");
     const prevGzTimeline = path.join(prevRunDir, "timeline.jsonl.gz");
@@ -909,6 +915,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
   };
 
   const recordObservation = (obs: Observation): void => {
+    if (scenario.mode === "explore") refreshObservedMemory(memory, obs);
     observationIds.add(obs.observationId);
     timelineObservationIds.add(obs.observationId);
     observationsCount++;
@@ -1182,8 +1189,11 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
 
     currentObs = await driver.observe(undefined, abortController.signal);
     recordObservation(currentObs);
-    memory.currentScreen = memoryScreen(currentObs);
-    memory.knownControls = currentObs.interactiveCount > 0 ? ["interactive elements present"] : [];
+    if (scenario.mode !== "explore") {
+      memory.currentScreen = memoryScreen(currentObs);
+      memory.knownControls = currentObs.interactiveCount > 0 ? ["interactive elements present"] : [];
+    }
+    persistMemory();
     drainTelemetry();
     await sampleAndRecordPerf();
     if (replayTimingEnabled) {
@@ -1432,6 +1442,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         // not the frame used by a slow advisory request.
         currentObs = await driver.observe(undefined, abortController.signal);
         recordObservation(currentObs);
+        persistMemory();
         drainTelemetry();
         continue;
       }
@@ -1532,6 +1543,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
               dispatched: false,
               observationBefore: beforeObs.observationId,
               observationAfter: null,
+              outcome: classifyActionOutcome({ action: planned.spec, dispatched, before: beforeObs, after: null, result: null }),
               error: "aborted",
             });
             break outer;
@@ -1545,6 +1557,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
               dispatched: false,
               observationBefore: beforeObs.observationId,
               observationAfter: null,
+              outcome: classifyActionOutcome({ action: planned.spec, dispatched, before: beforeObs, after: null, result: null }),
               error: err.message,
             });
             break outer;
@@ -1565,6 +1578,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
 
         let afterObs: Observation | null = null;
         let pcResult: { ok: boolean; detail: string } | null = null;
+        let guardObservationId: string | undefined;
 
         if (dispatched) {
           try {
@@ -1582,6 +1596,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
             recordObservation(afterObs);
             if (planned.postcondition) {
               const pc = planned.postcondition;
+              guardObservationId = afterObs.observationId;
               pcResult = await driver.checkPostcondition(pc, beforeObs, afterObs, abortController.signal);
               postconditionChecks++;
               // A model-generated guard is a proposed transition, not an
@@ -1648,12 +1663,19 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
           }
         }
 
+        const pixelEvidence = afterObs ? driver.actionPixelEvidence?.(beforeObs, afterObs) : undefined;
+        const outcome = classifyActionOutcome({
+          action: planned.spec, dispatched, before: beforeObs, after: afterObs,
+          guard: planned.postcondition, result: pcResult, ...pixelEvidence,
+        });
         timeline.append({
           type: "action.result",
           actionId,
           dispatched,
           observationBefore: beforeObs.observationId,
           observationAfter: afterObs?.observationId ?? null,
+          outcome,
+          ...(guardObservationId ? { guardObservationId } : {}),
           postcondition: pcResult ? { ok: pcResult.ok, detail: pcResult.detail } : null,
           error: actionError,
           ...(learningClock ? { gameClockPausedMs: Math.round(gameClockPausedMs) } : {}),
@@ -1709,15 +1731,19 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
               });
             }
           }
-          const outcomeTag = screenChanged || visualChanged ? "[CHANGED]" : "[NO_CHANGE]";
           const sig = actionSignature(planned.spec);
-          memory.lastSteps.push(`${outcomeTag} ${sig} — ${desc}`);
-          if (memory.lastSteps.length > 20) memory.lastSteps.shift();
-          if (outcomeTag === "[NO_CHANGE]") memory.failedMoves = [...(memory.failedMoves ?? []), `${sig} — ${desc}`].slice(-15);
-          persistMemory();
-          memory.lastActionSignature = sig;
+          if (isExplorePolicy) {
+            recordObservedAction(memory, outcome, planned.spec, sig, desc, beforeObs, afterObs);
+            // Do not carry a previous scene's coordinates into the new scope.
+            if (!outcome.scopeChanged) memory.lastActionSignature = sig;
+          } else {
+            memory.lastSteps.push("[" + outcome.kind.toUpperCase() + "] " + sig + " — " + desc);
+            if (memory.lastSteps.length > 20) memory.lastSteps.shift();
+            memory.lastActionSignature = sig;
+            memory.currentScreen = memoryScreen(afterObs);
+          }
           memory.stepIndex++;
-          memory.currentScreen = memoryScreen(afterObs);
+          persistMemory();
           policy.onActionResult?.(
             {
               actionSignature: actionSignature(planned.spec),
@@ -1727,7 +1753,10 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
               postconditionDetail: pcResult?.detail ?? null,
               observationBefore: beforeObs.observationId,
               observationAfter: afterObs.observationId,
-              visualChanged,
+              visualChanged: isExplorePolicy
+                ? outcome.kind === "observed_change" || outcome.kind === "visual_transition"
+                : visualChanged,
+              outcome,
             },
             ctx,
           );
@@ -1790,6 +1819,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
             const fresh = await driver.observe(undefined, abortController.signal);
             recordObservation(fresh);
             currentObs = fresh;
+            if (isExplorePolicy) persistMemory();
           }
           if (fatalActionError) break outer;
         }
