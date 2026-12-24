@@ -146,10 +146,16 @@ describe("POST /api/projects", () => {
         : { type: "local-url", url });
       expect(service.describeProject(projectId)).toMatchObject({
         name: "Test game", scenarios: [
-          { mode: "explore", profile: "desktop", preset: "explore" }, { mode: "smoke" },
+          { mode: "explore", profile: "desktop", preset: "local-qa" }, { mode: "smoke" },
         ],
       });
-      for (const scenarioId of ["explore", "smoke"]) service.startRun({ projectId, scenarioId });
+      const explore = service.startRun({ projectId, scenarioId: "explore" }).run;
+      expect(service.store.getRunSnapshot(explore.runId)?.preset).toMatchObject({
+        id: "local-qa", maxWallMs: 3_600_000, maxModelCalls: 1000,
+        maxModelAttempts: 3000, maxActions: 7200, maxArtifactBytes: 500_000_000,
+      });
+      const smoke = service.startRun({ projectId, scenarioId: "smoke" }).run;
+      expect(service.store.getRunSnapshot(smoke.runId)?.preset.maxModelCalls).toBe(0);
     },
   );
 
