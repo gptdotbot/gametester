@@ -15,6 +15,9 @@ export interface PerfSummary {
 
 export interface ReportMetrics {
   elapsedWallMs: number;
+  clockMode?: "real-time" | "learning-paused";
+  /** Measured host duration spent with the local browser game clock paused. */
+  gameClockPausedMs?: number;
   actionsCount: number;
   modelCallsCount: number;
   decisionCount?: number;
@@ -148,6 +151,11 @@ export function renderReport(input: ReportInput): string {
   if (metrics.decisionCount !== undefined) usageBits.push(`**Decisions:** ${metrics.decisionCount}`);
   if (metrics.attemptCount !== undefined) usageBits.push(`**HTTP attempts:** ${metrics.attemptCount}`);
   lines.push(`- **Duration:** ${formatDuration(metrics.elapsedWallMs)} | ${usageBits.join(" | ")}`);
+  if (preset.pauseGameClockDuringDecision) {
+    lines.push(`- **Clock mode: LEARNING ONLY (not real-time QA).** Browser timers paused during decisions; host paused duration: ${metrics.gameClockPausedMs === undefined ? "unknown" : formatDuration(metrics.gameClockPausedMs)}. The wall-time limit remained real. Timer/latency behavior must be tested separately in real-time mode.`);
+  } else {
+    lines.push("- **Clock mode:** no inference pause (recorded replay timing may still use the replay clock).");
+  }
   lines.push(`- **Started / Finished:** ${run.startedAt ?? "-"} / ${run.finishedAt ?? "-"}`);
   if (run.errorMessage) lines.push(`- **Error:** ${run.errorMessage}`);
   lines.push("");
