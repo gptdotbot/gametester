@@ -352,6 +352,11 @@ describe("agent configuration", () => {
       const refreshedSnapshot = await saved();
       expect(refreshedSnapshot.savedAt).not.toBe(snapshot.savedAt);
 
+      const guide = await rawRequest(server.port, "/api/projects/" + projectId + "/game-guide", {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gameGuide: "Arcade: press Space to jump and observe the next obstacle." }),
+      });
+      expect(guide.status).toBe(200);
       const { goal, profile } = data.analysis.proposals[1];
       const input = { projectId, scenarioId: "explore", profileId: profile, goal };
       const run = JSON.parse((await post("/api/runs", input)).body.toString()).run;
@@ -439,7 +444,7 @@ describe("agent configuration", () => {
       res.end(JSON.stringify({ data: [
         { id: "alpha", context_length: 8192, pricing: { prompt: "0.000001", completion: "0.000002" } },
         { id: "beta", context_window: "4096", pricing: { input: 0, output: 0.000003 } },
-        { id: "gamma", max_context_tokens: 2048 },
+        { id: "gamma", max_context_tokens: 2048, supported_reasoning_efforts: ["high", "low"], architecture: { input_modalities: ["text", "image"] } },
         { id: "manual" }, { id: req.headers.authorization },
       ] }));
     });
@@ -457,9 +462,10 @@ describe("agent configuration", () => {
       const result = await discover(baseUrl + "/", "  ");
       expect(result.status).toBe(200);
       expect(JSON.parse(result.body.toString())).toEqual({ ok: true, models: [
-        { id: "alpha", contextLength: 8192, inputPrice: 1, outputPrice: 2 },
-        { id: "beta", contextLength: 4096, inputPrice: 0, outputPrice: 3 },
-        { id: "gamma", contextLength: 2048 }, { id: "manual" },
+        { id: "alpha", contextLength: 8192, inputPrice: 1, outputPrice: 2, supportsImage: null, thinkingLevels: [] },
+        { id: "beta", contextLength: 4096, inputPrice: 0, outputPrice: 3, supportsImage: null, thinkingLevels: [] },
+        { id: "gamma", contextLength: 2048, supportsImage: true, thinkingLevels: ["low", "high"] },
+        { id: "manual", supportsImage: null, thinkingLevels: [] },
       ] });
       await discover(baseUrl);
       await discover(baseUrl + "/other");
