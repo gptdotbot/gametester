@@ -23,18 +23,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
           cache: npm
       - run: npm ci
       - name: Cache Playwright Chromium
         id: pw-cache
-        uses: actions/cache@v4
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cache/ms-playwright
-          key: pw-linux-${{ hashFiles('package-lock.json') }}
+          key: pw-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/playwright-core/browsers.json') }}
       - name: Install Chromium and OS deps (cache miss)
         if: steps.pw-cache.outputs.cache-hit != 'true'
         run: npx playwright install --with-deps chromium
@@ -42,12 +44,23 @@ jobs:
         if: steps.pw-cache.outputs.cache-hit == 'true'
         run: npx playwright install-deps chromium
       - run: npm run lint
-      - run: npm run typecheck
+      # Build already typechecks src; cover scripts separately instead of
+      # repeating the same source compilation with --noEmit.
       - run: npm run build
-      - run: npm test
+      - name: Typecheck scripts
+        run: npm exec -- tsc -p tsconfig.scripts.json --noEmit
+      - name: Unit and security tests (two workers)
+        id: fast-tests
+        run: npm test -- --fileParallelism --maxWorkers=2 tests/unit tests/security
         env:
-          # Opt-in only in CI: GitHub-hosted Linux runners restrict unprivileged
-          # user namespaces, so Chromium sandbox is disabled there explicitly.
+          GAMEPLAY_QA_CHROMIUM_NO_SANDBOX: "1"
+      - name: Remaining tests (serial)
+        # Collect integration/browser failures even when a fast test fails,
+        # but don't start tests if setup failed or the workflow was canceled.
+        if: ${{ !cancelled() && (steps.fast-tests.outcome == 'success' || steps.fast-tests.outcome == 'failure') }}
+        run: npm test -- --exclude "tests/unit/**/*.spec.ts" --exclude "tests/security/**/*.spec.ts"
+        env:
+          # GitHub-hosted Linux restricts unprivileged user namespaces.
           GAMEPLAY_QA_CHROMIUM_NO_SANDBOX: "1"
       - run: npm run license-check
 
@@ -65,8 +78,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
           cache: npm
@@ -74,17 +89,27 @@ jobs:
       - name: Cache Playwright Chromium (Windows)
         id: pw-cache-win
         if: runner.os == 'Windows'
-        uses: actions/cache@v4
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/AppData/Local/ms-playwright
-          key: pw-win-${{ hashFiles('package-lock.json') }}
+          key: pw-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/playwright-core/browsers.json') }}
       - name: Install Chromium
         if: steps.pw-cache-win.outputs.cache-hit != 'true'
         run: npx playwright install chromium
       - run: npm run lint
-      - run: npm run typecheck
+      # Build already typechecks src; cover scripts separately instead of
+      # repeating the same source compilation with --noEmit.
       - run: npm run build
-      - run: npm test
+      - name: Typecheck scripts
+        run: npm exec -- tsc -p tsconfig.scripts.json --noEmit
+      - name: Unit and security tests (two workers)
+        id: fast-tests
+        run: npm test -- --fileParallelism --maxWorkers=2 tests/unit tests/security
+        env:
+          GAMEPLAY_QA_CHROMIUM_NO_SANDBOX: "0"
+      - name: Remaining tests (serial)
+        if: ${{ !cancelled() && (steps.fast-tests.outcome == 'success' || steps.fast-tests.outcome == 'failure') }}
+        run: npm test -- --exclude "tests/unit/**/*.spec.ts" --exclude "tests/security/**/*.spec.ts"
         env:
           GAMEPLAY_QA_CHROMIUM_NO_SANDBOX: "0"
       - run: npm run license-check
@@ -92,28 +117,30 @@ jobs:
   soak:
     name: 2-minute soak (deterministic fixtures)
     runs-on: ubuntu-latest
-    needs: test-linux
+    # Self-contained fixture run, safe to execute alongside both test jobs.
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
           cache: npm
       - run: npm ci
       - name: Cache Playwright Chromium
         id: pw-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cache/ms-playwright
-          key: pw-linux-${{ hashFiles('package-lock.json') }}
+          key: pw-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/playwright-core/browsers.json') }}
       - name: Install Chromium and OS deps (cache miss)
         if: steps.pw-cache.outputs.cache-hit != 'true'
         run: npx playwright install --with-deps chromium
       - name: Install Chromium OS deps (cache hit)
         if: steps.pw-cache.outputs.cache-hit == 'true'
         run: npx playwright install-deps chromium
-      - run: npm run build
+      # soak.ts runs from source through tsx; neither job shares build output.
       - run: npm run soak -- --duration-ms 120000 --scenario dom-menu-smoke --max-rss-mb 512
         env:
           GAMEPLAY_QA_CHROMIUM_NO_SANDBOX: "1"
