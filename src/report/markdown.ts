@@ -13,7 +13,20 @@ export interface PerfSummary {
   jsHeapBytesMax: number | null;
 }
 
+interface ModelRoleMetrics {
+  provider: string;
+  model: string | null;
+  thinkingLevel: string;
+  calls: number;
+  attempts: number;
+  durationMs: number;
+  promptTokens: number;
+  completionTokens: number;
+}
+
 export interface ReportMetrics {
+  modelRoles?: { primary: ModelRoleMetrics; helper?: ModelRoleMetrics; escalations: Record<string, number> };
+  gameGuideApplied?: boolean;
   elapsedWallMs: number;
   clockMode?: "real-time" | "learning-paused";
   /** Measured host duration spent with the local browser game clock paused. */
@@ -67,6 +80,7 @@ export interface ReportMetrics {
     source: string;
     language: string;
     externalTransferConsent: boolean;
+    thinkingLevel?: string;
   } | null;
   transitionVerification?: string | null;
 }
@@ -142,8 +156,17 @@ export function renderReport(input: ReportInput): string {
   lines.push(`- **Build:** ${input.buildDigest ? `SHA-256 \`${input.buildDigest}\`` : "no recorded build manifest (remote URL)"}`);
   lines.push(`- **Preset:** ${preset.id} (maxWallMs=${preset.maxWallMs}, maxActions=${preset.maxActions}, maxModelCalls=${preset.maxModelCalls}, maxModelAttempts=${preset.maxModelAttempts ?? preset.maxModelCalls}, maxCostUsd=${preset.maxCostUsd ?? "unset"}, maxArtifactBytes=${preset.maxArtifactBytes}, maxIdleMs=${preset.maxIdleMs})`);
   if (metrics.modelConfig) {
-    lines.push(`- **Frozen model config:** provider=${metrics.modelConfig.provider}, model=${metrics.modelConfig.model ?? "-"}, source=${metrics.modelConfig.source}, language=${metrics.modelConfig.language}, externalTransferConsent=${metrics.modelConfig.externalTransferConsent}`);
+    lines.push(`- **Frozen model config:** provider=${metrics.modelConfig.provider}, model=${metrics.modelConfig.model ?? "-"}, source=${metrics.modelConfig.source}, language=${metrics.modelConfig.language}, externalTransferConsent=${metrics.modelConfig.externalTransferConsent}, requested effort=${metrics.modelConfig.thinkingLevel ?? "default (provider)"}`);
   }
+  if (metrics.modelRoles) {
+    for (const role of ["primary", "helper"] as const) {
+      const m = metrics.modelRoles[role];
+      if (m) lines.push(`- **${role} (this session):** ${m.provider}/${m.model ?? "-"}; requested effort: ${m.thinkingLevel}; ${m.calls} decisions, ${m.attempts} attempts, ${formatDuration(m.durationMs)}, ${m.promptTokens}/${m.completionTokens} input/output tokens.`);
+    }
+    const reasons = Object.entries(metrics.modelRoles.escalations).map(([reason, count]) => `${reason}: ${count}`);
+    if (reasons.length) lines.push(`- **Helper escalations:** ${reasons.join(", ")}`);
+  }
+  if (metrics.gameGuideApplied) lines.push("- **Project guide:** frozen at enqueue and used as gameplay context.");
   const usageBits = [
     `**Actions:** ${metrics.actionsCount}`,
     `**Model calls:** ${metrics.modelCallsCount}`,

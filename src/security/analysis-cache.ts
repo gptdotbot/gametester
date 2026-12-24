@@ -28,6 +28,7 @@ export interface AnalysisCacheIdentityInput {
   cacheReadPrice: number | null;
   timeoutMs: number;
   maxRetries: number;
+  thinkingLevel?: string | null;
   externalTransferConsent: boolean;
 }
 
@@ -134,6 +135,7 @@ export function computeAnalysisCacheKey(input: AnalysisCacheIdentityInput): {
       cacheReadPrice: input.cacheReadPrice,
       timeoutMs: input.timeoutMs,
       maxRetries: input.maxRetries,
+      ...(input.thinkingLevel && input.thinkingLevel !== "default" ? { thinkingLevel: input.thinkingLevel } : {}),
       externalTransferConsent: input.externalTransferConsent,
     }))
     .digest("hex");

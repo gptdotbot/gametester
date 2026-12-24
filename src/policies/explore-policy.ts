@@ -21,6 +21,7 @@ import { wrapUntrustedGameObservation } from "../security/policy.js";
 
 export interface ExplorePolicyOptions {
   provider: ModelProvider;
+  helper?: ModelProvider;
   maxPlanActions?: number;
   screenshotMaxBytes?: number;
   /** Observation mode for provider inputs; defaults to "visual-only". */
@@ -70,6 +71,10 @@ export class ExplorePolicy implements PlayPolicy {
   readonly wantsImage: boolean;
   private readonly stuck = new StuckDetector({ noChangeThreshold: 6, loopThreshold: 4 });
   private consecutiveWaits = 0;
+  private badDecisions = 0;
+  private recentReason: string | undefined;
+  private helperAdvice: { text: string; hash: string | null } | undefined;
+  private primarySinceHelper = 6;
   private readonly maxPlanActions: number;
   private readonly screenshotMaxBytes: number;
   private readonly observationMode?: ObservationMode;
@@ -77,7 +82,7 @@ export class ExplorePolicy implements PlayPolicy {
   private forceFullFrame = false;
 
   constructor(private readonly options: ExplorePolicyOptions) {
-    this.wantsImage = options.provider.wantsImage === true;
+    this.wantsImage = options.provider.wantsImage === true || options.helper?.wantsImage === true;
     this.maxPlanActions = options.maxPlanActions ?? 3;
     this.screenshotMaxBytes = options.screenshotMaxBytes ?? 2_000_000;
     this.observationMode = options.observationMode;
@@ -125,7 +130,9 @@ export class ExplorePolicy implements PlayPolicy {
     if (isWaitAction) this.consecutiveWaits++;
     else this.consecutiveWaits = 0;
 
-    let recoveryHint: string | null = null;
+    let recoveryHint: string | null = this.badDecisions >= 2
+      ? "RECOVERY: The last decisions did not produce a useful action. Re-read the board and choose a visible control or a different move, not another wait."
+      : null;
     if (!isWaitAction || this.consecutiveWaits >= 3) {
       const stuckState = this.stuck.record(
         {
@@ -138,7 +145,7 @@ export class ExplorePolicy implements PlayPolicy {
 
       if (stuckState.stuck) {
         this.forceFullFrame = true;
-        if (stuckState.recovery === "reload") {
+        if (stuckState.recovery === "reload" && !this.options.helper) {
           return {
             plan: [{ spec: { kind: "reload" }, description: "stuck recovery: reload" }],
             stuck: true,
@@ -156,10 +163,15 @@ export class ExplorePolicy implements PlayPolicy {
     }
 
     const mode: ObservationMode = this.observationMode ?? ctx.observationMode ?? "visual-only";
-    const preferFull = this.forceFullFrame;
+    const escalate = !!this.options.helper && this.primarySinceHelper >= 6 &&
+      (this.badDecisions >= 2 || this.consecutiveWaits >= 3 || recoveryHint !== null);
+    const model = escalate ? this.options.helper! : this.options.provider;
+    const reason = (this.badDecisions >= 2 ? this.recentReason : undefined) ??
+      (this.consecutiveWaits >= 3 ? "repeated_wait" : recoveryHint ? "visual_stagnation" : undefined);
+    const preferFull = this.forceFullFrame || escalate;
     this.forceFullFrame = false;
-    const screenshotDataUrl = this.wantsImage ? this.readScreenshotDataUrl(ctx, preferFull) : null;
-    const visualUnavailable = this.wantsImage && screenshotDataUrl === null;
+    const screenshotDataUrl = model.wantsImage ? this.readScreenshotDataUrl(ctx, preferFull) : null;
+    const visualUnavailable = model.wantsImage === true && screenshotDataUrl === null;
     const baseFindings: ProposedFinding[] = [];
     if (visualUnavailable) {
       baseFindings.push({
@@ -221,13 +233,47 @@ export class ExplorePolicy implements PlayPolicy {
       // visual-only gameplay remains strictly black-box.
       projectAnalysisSummary: mode === "visual-only" ? undefined : ctx.projectAnalysisSummary,
       modelBudget: ctx.modelBudget,
+      gameGuide: ctx.gameGuide,
+      extraInstruction: ctx.extraInstruction,
+      recoveryReason: reason,
+      ...(escalate ? { advisoryOnly: true } : {
+        helperAdvice: ctx.observation.visualHash !== null && this.helperAdvice?.hash === ctx.observation.visualHash
+          ? this.helperAdvice?.text : undefined,
+      }),
     };
 
     // Keep the wrapped observation in the context as a defense-in-depth note.
     void wrappedObservation;
 
-    const decision: ModelDecision = await this.options.provider.decide(input, signal);
-    if (decision.note === "invalid_model_output" || (typeof decision.confidence === "number" && decision.confidence < 0.25)) {
+    const decision: ModelDecision = await model.decide(input, signal);
+    const lowConfidence = typeof decision.confidence === "number" && decision.confidence < 0.25;
+    const invalidOutput = decision.invalidOutput === true;
+    const usage = {
+      modelCalls: decision.usage?.modelCalls ?? 1,
+      promptTokens: decision.usage?.promptTokens,
+      completionTokens: decision.usage?.completionTokens,
+      cacheReadTokens: decision.usage?.cacheReadTokens,
+      costUsd: decision.usage?.costUsd ?? null,
+      inputBytes: decision.usage?.inputBytes,
+      costKind: decision.usage?.costKind,
+      ...(decision.usage?.budgetSettled !== undefined ? { budgetSettled: decision.usage.budgetSettled } : {}),
+    };
+    if (escalate) {
+      this.primarySinceHelper = 0;
+      const advice = !invalidOutput && !visualUnavailable && !lowConfidence ? decision.note?.trim().slice(0, 400) : undefined;
+      this.helperAdvice = advice ? { text: advice, hash: ctx.observation.visualHash } : undefined;
+      return {
+        plan: [], advisoryOnly: true, stuck: true, source: "explore",
+        modelRole: "helper", escalationReason: reason,
+        decisionOutcome: decision.advisoryError ? "helper_error" : invalidOutput ? "invalid_output" : advice ? "advice" : "no_advice",
+        helperError: decision.advisoryError,
+        modelUsage: usage, confidence: invalidOutput ? undefined : decision.confidence,
+        ...(baseFindings.length ? { findings: baseFindings } : {}),
+      };
+    }
+    this.primarySinceHelper++;
+    this.helperAdvice = undefined; // One turn only; do not carry stale advice onto a new board.
+    if (invalidOutput || lowConfidence) {
       // Ask for full-resolution evidence once when the model output is unclear.
       this.forceFullFrame = true;
     }
@@ -277,24 +323,25 @@ export class ExplorePolicy implements PlayPolicy {
       }
     }
 
-    const usage = {
-      modelCalls: 1,
-      promptTokens: decision.usage?.promptTokens,
-      completionTokens: decision.usage?.completionTokens,
-      cacheReadTokens: decision.usage?.cacheReadTokens,
-      costUsd: decision.usage?.costUsd ?? null,
-      inputBytes: decision.usage?.inputBytes,
-      ...(decision.usage?.budgetSettled !== undefined ? { budgetSettled: decision.usage.budgetSettled } : {}),
-    };
-
     const proposedFindings: ProposedFinding[] = [];
     for (const pf of decision.proposedFindings ?? []) {
       const mapped = mapProposedFinding(pf, ctx);
       if (mapped) proposedFindings.push(mapped);
     }
 
-    const lowConfidence =
-      typeof decision.confidence === "number" && decision.confidence < 0.25;
+    const hasAction = plan.some((item) => item.spec.kind !== "wait");
+    const decisionOutcome: NonNullable<PolicyDecision["decisionOutcome"]> = invalidOutput ? "invalid_output" : lowConfidence ? "low_confidence" :
+      hasAction ? "action" : plan.length ? "wait" : decision.done ? "done" : "empty_plan";
+    // A valid action can progress despite low self-reported confidence.
+    // Let the observation-based detector evaluate its actual effect.
+    if (invalidOutput || (!hasAction && (!decision.done || plan.length > 0))) {
+      this.badDecisions++;
+      this.recentReason = decisionOutcome;
+    } else {
+      this.badDecisions = 0;
+      this.recentReason = undefined;
+    }
+    const attribution = { modelRole: "primary" as const, decisionOutcome };
     if (plan.length === 0 && (!decision.done || recoveryHint)) {
       // Low-confidence wait fallbacks are not trustworthy enough to surface findings.
       const findings = lowConfidence ? baseFindings : [...baseFindings, ...proposedFindings];
@@ -302,7 +349,7 @@ export class ExplorePolicy implements PlayPolicy {
         plan: [
           {
             spec: { kind: "wait", durationMs: 250 },
-            description: lowConfidence ? "low confidence fallback wait" : "model fallback wait",
+            description: invalidOutput ? "invalid model output fallback wait" : lowConfidence ? "low confidence fallback wait" : "model fallback wait",
           },
         ],
         note: withLimitationNote(
@@ -310,9 +357,10 @@ export class ExplorePolicy implements PlayPolicy {
         ),
         source: "explore",
         ...(recoveryHint ? { stuck: true } : {}),
-        confidence: decision.confidence,
+        confidence: invalidOutput ? undefined : decision.confidence,
         ...(findings.length > 0 ? { findings } : {}),
         modelUsage: usage,
+        ...attribution,
       };
     }
     if (lowConfidence && plan.length > 0) {
@@ -326,6 +374,7 @@ export class ExplorePolicy implements PlayPolicy {
         confidence: decision.confidence,
         ...(baseFindings.length > 0 ? { findings: baseFindings } : {}),
         modelUsage: usage,
+        ...attribution,
       };
     }
 
@@ -339,6 +388,7 @@ export class ExplorePolicy implements PlayPolicy {
       confidence: decision.confidence,
       ...(findings.length > 0 ? { findings } : {}),
       modelUsage: usage,
+      ...attribution,
     };
   }
 

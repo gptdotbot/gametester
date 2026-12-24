@@ -246,11 +246,14 @@ export const ModelConfigSchema = z
   .strict();
 export type ModelConfig = z.infer<typeof ModelConfigSchema>;
 
+export const GameGuideSchema = z.string().trim().min(1).max(4000);
+
 export const ManifestSchema = z
   .object({
     version: z.literal(1),
     projectId: IdSchema,
     name: z.string().min(1),
+    gameGuide: GameGuideSchema.optional(),
     targets: z.array(TargetSchema).min(1),
     profiles: z.array(ProfileSchema).default([]),
     presets: z.array(PresetSchema).default([]),

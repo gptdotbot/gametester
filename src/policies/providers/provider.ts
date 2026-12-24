@@ -39,6 +39,13 @@ export interface BoundedObservationContext {
   screenshotDataUrl: string | null;
   recentScreenshots?: string[];
   projectAnalysisSummary?: string;
+  gameGuide?: string | null;
+  extraInstruction?: string | null;
+  recoveryReason?: string;
+  helperAdvice?: string;
+  advisoryOnly?: boolean;
+  /** Source text is allowed only for the explicit user-requested guide draft. */
+  guideEvidence?: string;
   /** Global budget gate; providers must call consumeAttempt() before every HTTP request. */
   modelBudget?: ModelBudgetGate;
 }
@@ -65,6 +72,9 @@ export interface ModelDecision {
   done?: boolean;
   note?: string;
   confidence?: number;
+  invalidOutput?: boolean;
+  /** Safe host-side diagnostic for an optional helper failure. */
+  advisoryError?: string;
   proposedFindings?: ModelProposedFinding[];
   memoryUpdate?: { learnedMechanics?: string; levelStrategy?: string; levelProgress?: string };
   usage?: {

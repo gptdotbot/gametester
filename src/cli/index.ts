@@ -140,7 +140,7 @@ program
         profileId: opts.profile,
         presetId: opts.preset,
         idempotencyKey: opts.idempotencyKey ?? null,
-      });
+      }, { guidedStart: true });
       if (!service.store.hasLiveWorker()) {
         process.stderr.write("warning: no live worker registered; run stays queued until `gameplay-qa worker start`\n");
       }

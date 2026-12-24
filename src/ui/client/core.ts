@@ -1,7 +1,7 @@
 export const JS_CORE = `  var state = {
     lang: 'en', theme: 'paper', density: 'normal', view: 'dashboard',
     runs: [], loaded: false, projects: [], projectDetails: {}, projectPending: {},
-    projectRequest: 0, project: null, analysisRequest: null, analysisData: null, analysisSaved: false, analysisLoaded: false,
+    projectRequest: 0, project: null,
     selected: null, detail: null, source: null, lastSeq: -1, timelineEvents: [],
     runFindings: null, pageFindings: null, findingsPageRunId: null,
     tab: 'activity', zoom100: false, selectedFrameId: null,

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ThinkingLevelSchema } from "./thinking.js";
 import { IdSchema, ModelConfigSchema } from "./manifest.js";
 
 const HttpBaseUrl = z.string().trim().max(2048).refine((value) => {
@@ -29,6 +30,8 @@ export const ModelProfileSchema = z
     provider: z.enum(["fake", "openai-compat", "omp"]).default("openai-compat"),
     /** null explicitly clears the connection binding; absent preserves the previous value. */
     connectionId: IdSchema.nullable().optional(),
+    thinkingLevel: ThinkingLevelSchema.optional(),
+    thinkingLevels: z.array(ThinkingLevelSchema.exclude(["default"])).max(6).optional(),
     model: z.string().trim().max(256).default(""),
     analysisEngine: z.enum(["api", "pi", "omp"]).default("api"),
     language: z.enum(["tr", "en"]).optional(),
@@ -59,10 +62,13 @@ const AgentFields = ModelConfigSchema.omit({ apiKeyEnv: true, maxRetryDelayMs: t
   /** null explicitly clears the active selection; absent preserves the previous value. */
   activeConnectionId: IdSchema.nullable().optional(),
   activeProfileId: IdSchema.nullable().optional(),
+  helperProfileId: IdSchema.nullable().optional(),
+  thinkingLevel: ThinkingLevelSchema.optional(),
 });
 
 export const ModelRequest = AgentFields.pick({ baseUrl: true, apiKey: true, allowExternalModel: true })
-  .refine(c => !!c.baseUrl, "Enter an API base URL");
+  .extend({ connectionId: IdSchema.optional() })
+  .refine(c => !!c.baseUrl || !!c.connectionId, "Enter an API base URL or select a saved connection");
 
 export const AgentConfig = AgentFields.refine(
   c => c.provider === "fake" || c.provider === "omp" || (c.baseUrl && c.model),

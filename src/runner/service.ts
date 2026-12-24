@@ -8,6 +8,7 @@ import {
   BUILTIN_PRESETS,
   BUILTIN_PROFILES,
   IdSchema,
+  GameGuideSchema,
   RouteSchema,
   RouteStepSchema,
   formatManifestForRegistry,
@@ -46,7 +47,7 @@ import {
   assertValidRunId,
   safeRealPath,
 } from "../security/paths.js";
-import { freezeModelConfig, frozenConfigFromSnapshot } from "../security/frozen-model-config.js";
+import { freezeHelperConfig, freezeModelConfig, frozenConfigFromSnapshot, FrozenConfigError } from "../security/frozen-model-config.js";
 import { evaluateAnalysisCache, readAnalysisCache } from "../security/analysis-cache.js";
 import { redactUrl } from "../security/redaction.js";
 import { computeBuildManifest } from "../target/static-server.js";
@@ -66,6 +67,7 @@ export interface ProjectSummary {
 
 export interface StartRunInput {
   goal?: string;
+  extraInstruction?: string;
   durationMinutes?: number;
   projectId?: string;
   manifestPath?: string;
@@ -377,6 +379,13 @@ export class PlaytestService {
     return { parsed, manifestPath, baseDir: this.projectsDir };
   }
 
+  saveGameGuide(projectId: string, input: string): { gameGuide: string | null } {
+    const { parsed, manifestPath } = this.loadProject(projectId);
+    const gameGuide = input.trim() ? GameGuideSchema.parse(input) : undefined;
+    writeFileAtomic(manifestPath, YAML.stringify({ ...parsed.manifest, gameGuide }));
+    return { gameGuide: gameGuide ?? null };
+  }
+
   describeProject(projectId: string): Record<string, unknown> {
     const { parsed } = this.loadProject(projectId);
     const { manifest, profiles, presets } = parsed;
@@ -387,6 +396,7 @@ export class PlaytestService {
     return {
       projectId: manifest.projectId,
       name: manifest.name,
+      gameGuide: manifest.gameGuide ?? null,
       targets: manifest.targets.map(sanitizeTarget),
       scenarios: manifest.scenarios.map((s) => ({
         id: s.id,
@@ -422,7 +432,7 @@ export class PlaytestService {
     throw new InvalidInputError("Either projectId or manifestPath is required");
   }
 
-  startRun(input: StartRunInput, opts: { requireLiveWorker?: boolean; testPlan?: RunSnapshot["testPlan"] } = {}): StartRunResult {
+  startRun(input: StartRunInput, opts: { requireLiveWorker?: boolean; testPlan?: RunSnapshot["testPlan"]; guidedStart?: boolean } = {}): StartRunResult {
     const result = this.startRunBatch(input, opts);
     return { run: result.runs[0]!, batchId: result.batchId, created: result.created };
   }
@@ -433,8 +443,11 @@ export class PlaytestService {
       requireLiveWorker?: boolean;
       /** Internal provenance-preserving options for reruns of an existing frozen lineage. */
       frozenModelConfig?: FrozenModelConfig;
+      frozenGuidance?: Pick<RunSnapshot, "helperModelConfig" | "gameGuide" | "extraInstruction">;
+      guidedStart?: boolean;
       frozenAnalysisCacheKey?: string | null;
       frozenLearningClock?: boolean;
+      frozenPreset?: Preset;
       testPlan?: RunSnapshot["testPlan"];
     } = {},
   ): StartRunBatchResult {
@@ -476,15 +489,30 @@ export class PlaytestService {
       if (!profile) throw new InvalidInputError(`Unknown profile: ${id}`);
       return profile;
     });
-    const { durationMinutes } = input;
+    const resumed = input.resumeFromRunId ? this.store.getRunSnapshot(input.resumeFromRunId) : undefined;
+    const newGuidedRun = opts.guidedStart && scenario.mode === "explore" && !input.resumeFromRunId && !opts.frozenGuidance;
+    const durationMinutes = input.durationMinutes ?? (newGuidedRun ? 15 : undefined);
+    if (newGuidedRun && durationMinutes !== undefined && durationMinutes < 15) {
+      throw new InvalidInputError("AI exploration requires at least 15 minutes.");
+    }
+    if (newGuidedRun && !manifest.gameGuide) {
+      throw new InvalidInputError("Save a game guide in the project before starting an AI test.");
+    }
+    const guidance = resumed ?? opts.frozenGuidance;
+    if (input.extraInstruction !== undefined && (typeof input.extraInstruction !== "string" || input.extraInstruction.length > 4000)) {
+      throw new InvalidInputError("Extra test instructions must be at most 4000 characters.");
+    }
+    const gameGuide = scenario.mode === "explore" ? (guidance ? guidance.gameGuide ?? null : manifest.gameGuide ?? null) : null;
+    const extraInstruction = guidance
+      ? guidance.extraInstruction ?? null : input.extraInstruction?.trim() || null;
     if (durationMinutes !== undefined &&
         (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 180)) {
       throw new InvalidInputError("durationMinutes must be an integer from 1 to 180");
     }
     const basePreset = parsed.presets.get(presetId);
     if (!basePreset) throw new InvalidInputError(`Unknown preset: ${presetId}`);
-    const preset = scalePreset(basePreset, durationMinutes);
-    const sourcePreset = input.resumeFromRunId ? this.store.getRunSnapshot(input.resumeFromRunId)?.preset : undefined;
+    const preset = opts.frozenPreset ?? scalePreset(basePreset, durationMinutes);
+    const sourcePreset = resumed?.preset;
     const frozenClock = sourcePreset ? sourcePreset.pauseGameClockDuringDecision === true : opts.frozenLearningClock;
     const learningClock = frozenClock ?? (preset.pauseGameClockDuringDecision === true);
     const resolvedPreset = learningClock === (preset.pauseGameClockDuringDecision === true)
@@ -570,8 +598,20 @@ export class PlaytestService {
     if (input.resumeFromRunId) {
       // Resume stays on the previous run's frozen model/provider/consent
       // lineage instead of re-resolving mutable Studio settings.
-      const previousSnapshot = this.store.getRunSnapshot(input.resumeFromRunId);
-      if (previousSnapshot?.modelConfig) modelConfig = previousSnapshot.modelConfig;
+      if (resumed) modelConfig = frozenConfigFromSnapshot(resumed.manifest, resumed.modelConfig);
+    }
+    let helperModelConfig: FrozenModelConfig | null = null;
+    if (scenario.mode === "explore" && modelConfig.provider !== "fake") {
+      // An explicit manifest that denies external transfer cannot be
+      // overridden by a Studio role; legacy runs keep their frozen lineage.
+      helperModelConfig = guidance ? guidance.helperModelConfig ?? null
+        : manifest.model?.allowExternalModel === false ? null : freezeHelperConfig(this.dataDir);
+      if (helperModelConfig && preset.maxCostUsd !== undefined && helperModelConfig.provider === "omp") {
+        throw new FrozenConfigError("cost_cap_unsupported", "A hard cost cap requires an API helper with known pricing, or no helper.");
+      }
+    }
+    if (helperModelConfig?.profileId && helperModelConfig.profileId === modelConfig.profileId) {
+      throw new InvalidInputError("Primary and helper must be different model profiles.");
     }
     const analysisCache = readAnalysisCache(this.dataDir, manifest.projectId);
     let analysisCacheKey = opts.frozenAnalysisCacheKey !== undefined
@@ -609,6 +649,9 @@ export class PlaytestService {
         ...(opts.testPlan ? { testPlan: opts.testPlan } : {}),
         ...(input.resumeFromRunId ? { resumeFromRunId: input.resumeFromRunId } : {}),
         modelConfig,
+        helperModelConfig,
+        gameGuide,
+        extraInstruction,
         analysisCacheKey,
         createdAt,
       };
@@ -637,6 +680,9 @@ export class PlaytestService {
         preset: resolvedPreset,
         permissions: { allowReload: scenario.allowReload },
         modelConfig,
+        helperModelConfig,
+        gameGuide,
+        extraInstruction,
         analysisCacheKey,
       };
       return { profileId: profile.id, snapshot, payload };
@@ -1265,6 +1311,9 @@ export class PlaytestService {
     workflow: "quick_check" | "regression" | "ai_explore";
     config: Record<string, unknown>;
   }) {
+    if (input.config.extraInstruction !== undefined && (typeof input.config.extraInstruction !== "string" || input.config.extraInstruction.length > 4000)) {
+      throw new InvalidInputError("Extra test instructions must be at most 4000 characters.");
+    }
     return this.store.saveTestPlan(input);
   }
 
@@ -1280,7 +1329,7 @@ export class PlaytestService {
 
   runTestPlan(
     planId: string,
-    opts: { requireLiveWorker?: boolean; idempotencyKey?: string } = {},
+    opts: { requireLiveWorker?: boolean; idempotencyKey?: string; guidedStart?: boolean } = {},
   ): StartRunBatchResult & { planVersion: number; workflow: string } {
     const plan = this.getTestPlan(planId);
     const cfg = plan.config as {
@@ -1288,6 +1337,7 @@ export class PlaytestService {
       profileIds?: string[];
       presetId?: string;
       goal?: string;
+      extraInstruction?: string;
       durationMinutes?: number;
       buildVersion?: number;
     };
@@ -1301,11 +1351,12 @@ export class PlaytestService {
         profileIds: Array.isArray(cfg.profileIds) && cfg.profileIds.length > 0 ? cfg.profileIds : undefined,
         presetId: typeof cfg.presetId === "string" ? cfg.presetId : undefined,
         goal: typeof cfg.goal === "string" ? cfg.goal : undefined,
+        extraInstruction: typeof cfg.extraInstruction === "string" ? cfg.extraInstruction : undefined,
         durationMinutes: typeof cfg.durationMinutes === "number" ? cfg.durationMinutes : undefined,
         buildVersion: cfg.buildVersion,
         idempotencyKey: opts.idempotencyKey,
       },
-      { requireLiveWorker: opts.requireLiveWorker, testPlan: { name: plan.name, version: plan.version } },
+      { requireLiveWorker: opts.requireLiveWorker, guidedStart: opts.guidedStart, testPlan: { name: plan.name, version: plan.version } },
     );
     return { ...result, planVersion: plan.version, workflow: plan.workflow };
   }
@@ -1340,6 +1391,7 @@ export class PlaytestService {
         projectId: first.projectId,
         scenarioId: first.scenarioId,
         presetId: first.presetId,
+        goal: firstSnapshot?.scenario.goal,
         profileIds: [...new Set(toRerun.map((r) => r.profileId))],
         buildVersion: firstSnapshot?.buildVersion,
       },
@@ -1348,6 +1400,8 @@ export class PlaytestService {
             // Legacy snapshots without modelConfig stay on their safe
             // manifest/fake derivation instead of resolving mutable Studio.
             frozenModelConfig: frozenConfigFromSnapshot(firstSnapshot.manifest, firstSnapshot.modelConfig),
+            frozenGuidance: firstSnapshot,
+            frozenPreset: firstSnapshot.preset,
             frozenAnalysisCacheKey: firstSnapshot.analysisCacheKey ?? null,
             frozenLearningClock: firstSnapshot.preset.pauseGameClockDuringDecision === true,
             testPlan: firstSnapshot.testPlan,

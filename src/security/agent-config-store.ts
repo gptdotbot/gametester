@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { OmpThinkingLevels } from "../contracts/thinking.js";
 import {
   AgentConfig,
   type AgentConfigValue,
@@ -162,6 +163,7 @@ function applyProfileToTopLevel(
     language: profile.language ?? config.language,
     timeoutMs: profile.timeoutMs ?? config.timeoutMs,
     maxRetries: profile.maxRetries ?? config.maxRetries,
+    thinkingLevel: profile.thinkingLevel ?? "default",
     activeProfileId: profile.id,
     activeConnectionId: connection?.id ?? config.activeConnectionId,
   };
@@ -243,6 +245,16 @@ export function saveAgentConfig(file: string, dataDir: string, body: unknown): A
   const connectionIds = new Set((nextConnectionList ?? []).map((c) => c.id));
   const profiles = normalizeProfiles(config.modelProfiles, previous.modelProfiles, connectionIds);
   const profileIds = new Set((profiles ?? []).map((p) => p.id));
+  if (profileIds.size !== (profiles?.length ?? 0) || connectionIds.size !== (nextConnectionList?.length ?? 0)) {
+    throw new AgentConfigError("invalid_config", "Connection and profile IDs must be unique.");
+  }
+  for (const profile of profiles ?? []) {
+    const level = profile.thinkingLevel;
+    if (level && level !== "default" && (profile.provider === "fake" ||
+      !(profile.provider === "omp" ? OmpThinkingLevels : profile.thinkingLevels ?? []).includes(level))) {
+      throw new AgentConfigError("invalid_config", `Profile "${profile.id}" does not support thinking level "${level}".`);
+    }
+  }
   const explicitProfile = !languageOnly.success && hasExplicitField(input, "activeProfileId");
   const explicitConnection = !languageOnly.success && hasExplicitField(input, "activeConnectionId");
   const activeProfileId = selectActiveId(
@@ -253,6 +265,22 @@ export function saveAgentConfig(file: string, dataDir: string, body: unknown): A
     profileIds,
     new Set((previous.modelProfiles ?? []).map((p) => p.id)),
   );
+  const helperProfileId = selectActiveId(
+    "helper profile",
+    !languageOnly.success && hasExplicitField(input, "helperProfileId"),
+    config.helperProfileId,
+    previous.helperProfileId,
+    profileIds,
+    new Set((previous.modelProfiles ?? []).map((p) => p.id)),
+  );
+  if (helperProfileId && helperProfileId === activeProfileId) {
+    throw new AgentConfigError("invalid_config", "Primary and helper must be different model profiles.");
+  }
+  const helper = profiles?.find((p) => p.id === helperProfileId);
+  if (helper && (!helper.model || helper.provider === "fake" ||
+      (helper.provider === "openai-compat" && !helper.connectionId))) {
+    throw new AgentConfigError("invalid_config", "The helper requires an explicit model and a saved connection for API use.");
+  }
   const activeConnectionId = selectActiveId(
     "connection",
     explicitConnection,
@@ -269,6 +297,7 @@ export function saveAgentConfig(file: string, dataDir: string, body: unknown): A
     connections,
     modelProfiles: profiles,
     activeProfileId,
+    helperProfileId,
     activeConnectionId,
   };
 
@@ -318,6 +347,15 @@ export function saveAgentConfig(file: string, dataDir: string, body: unknown): A
     }
   }
 
+  if (previous.activeProfileId && !activeProfileId) {
+    // Do not leave the flattened API model active after clearing its role.
+    // The provider connections and their separately stored keys stay intact.
+    config = {
+      ...config, provider: "fake", baseUrl: "", model: "",
+      secretRef: undefined, allowExternalModel: false, analysisEngine: "api",
+      thinkingLevel: "default", contextSize: null, inputPrice: null, outputPrice: null, cacheReadPrice: null,
+    };
+  }
   const clean = { ...config, apiKey: "" };
   writePrivateJson(file, stripSecrets(clean));
   return hydrateSecrets(clean, secrets);
@@ -367,6 +405,44 @@ export function resolveEffectiveAgentConfig(
     language: profile.language ?? config.language,
     timeoutMs: profile.timeoutMs ?? config.timeoutMs,
     maxRetries: profile.maxRetries ?? config.maxRetries,
+    thinkingLevel: profile.thinkingLevel ?? "default",
+    resolvedProfileId: profile.id,
+    resolvedConnectionId: connection?.id,
+  };
+}
+
+/** Helper identities must never borrow the primary profile's endpoint/key/prices. */
+export function resolveHelperAgentConfig(config: AgentConfigValue, dataDir: string): EffectiveAgentConfig | undefined {
+  if (!config.helperProfileId) return undefined;
+  const profile = config.modelProfiles?.find((p) => p.id === config.helperProfileId);
+  if (!profile?.model || profile.id === config.activeProfileId || profile.provider === "fake") {
+    throw new AgentConfigError("invalid_config", "Invalid helper model profile.");
+  }
+  const connection = profile.connectionId
+    ? config.connections?.find((c) => c.id === profile.connectionId)
+    : undefined;
+  if ((profile.connectionId && !connection) ||
+      (profile.provider === "openai-compat" && (!connection?.baseUrl || !profile.model))) {
+    throw new AgentConfigError("invalid_config", "The helper's model and saved API connection must be configured.");
+  }
+  const secretRef = connection ? connection.secretRef ?? secretRefForConnection(connection.id) : undefined;
+  return {
+    ...config,
+    provider: profile.provider,
+    model: profile.model,
+    baseUrl: connection?.baseUrl ?? "",
+    allowExternalModel: connection?.allowExternalModel ?? false,
+    secretRef,
+    apiKey: new SecretStore(dataDir).get(secretRef) ?? "",
+    contextSize: profile.contextSize ?? null,
+    inputPrice: profile.inputPrice ?? null,
+    outputPrice: profile.outputPrice ?? null,
+    cacheReadPrice: profile.cacheReadPrice ?? null,
+    analysisEngine: profile.provider === "omp" ? "omp" : "api",
+    language: profile.language ?? config.language,
+    timeoutMs: profile.timeoutMs ?? config.timeoutMs,
+    maxRetries: profile.maxRetries ?? config.maxRetries,
+    thinkingLevel: profile.thinkingLevel ?? "default",
     resolvedProfileId: profile.id,
     resolvedConnectionId: connection?.id,
   };
@@ -378,6 +454,7 @@ export function publicAgentConfig(config: AgentConfigValue): Record<string, unkn
   delete copy["apiKey"];
   delete copy["secretRef"];
   if (Array.isArray(config.connections)) {
+    copy["connectionCredentials"] = Object.fromEntries(config.connections.map((conn) => [conn.id, !!conn.apiKey]));
     copy["connections"] = config.connections.map((conn) => {
       const clean: Record<string, unknown> = { ...conn };
       delete clean["apiKey"];

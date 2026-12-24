@@ -24,7 +24,6 @@ export const JS_COMPONENTS = `  function lifecyclePill(s) { return el('span', 'p
     document.documentElement.lang = state.lang;
     byId('language').value = state.lang;
     byId('settings-language').value = state.lang;
-    byId('agent-language').value = state.lang;
   }
   function setTheme(value) {
     state.theme = THEMES.indexOf(value) >= 0 ? value : 'graphite';
@@ -44,6 +43,7 @@ export const JS_COMPONENTS = `  function lifecyclePill(s) { return el('span', 'p
     document.querySelectorAll('[data-i18n]').forEach(function (node) { node.textContent = t(node.dataset.i18n); });
     document.querySelectorAll('[data-i18n-placeholder]').forEach(function (node) { node.placeholder = t(node.dataset.i18nPlaceholder); });
     document.querySelectorAll('[data-i18n-aria]').forEach(function (node) { node.setAttribute('aria-label', t(node.dataset.i18nAria)); });
+    if (state.agentConfig) renderStudioCards();
     renderHealth();
     renderRuns();
     renderActive();
@@ -53,7 +53,6 @@ export const JS_COMPONENTS = `  function lifecyclePill(s) { return el('span', 'p
     if (state.view === 'dashboard') renderDesk();
     if (state.project) {
       fillProjectSelects(state.project, true);
-      if (state.analysisData) renderAnalysis(state.project, state.analysisData, state.analysisSaved);
     }
     if (state.view === 'findings') refreshFindingsRuns();
     if (state.detail) {

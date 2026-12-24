@@ -71,6 +71,9 @@ export const JS_PAPER_PLANNER = String.raw`
       plan.projectId = project.projectId;
       plan.saved = null;
       plan.mode = scenario ? scenario.mode : 'smoke';
+      byId('playtime').value = plan.mode === 'explore' ? '15' : '';
+      byId('duration-minutes').value = '15';
+      byId('extra-instruction').value = '';
       plan.scenarioId = scenario ? scenario.id : null;
       plan.profiles = scenario ? [scenario.profile] : [];
       plan.build = desk.projectId === project.projectId ? desk.build : null;
@@ -82,9 +85,11 @@ export const JS_PAPER_PLANNER = String.raw`
   }
   function setPlanScenario(s, keepPreset) {
     var changed = !s || plan.scenarioId !== s.id;
+    var previousMode = plan.mode;
     plan.scenarioId = s ? s.id : null;
     if (s) {
       plan.mode = s.mode;
+      if (previousMode !== s.mode) byId('playtime').value = s.mode === 'explore' ? '15' : '';
       byId('mode').value = s.mode;
       if (!keepPreset) byId('preset').value = s.preset;
       if (plan.profiles.length === 0 && changed) plan.profiles = [s.profile];
@@ -148,8 +153,9 @@ export const JS_PAPER_PLANNER = String.raw`
       radio.disabled = plan.pending;
       radio.dataset.focusKey = mode;
       radio.onchange = function () {
-        plan.mode = mode;
-        setPlanScenario((project.scenarios || []).find(function (sc) { return plannerModeAllowed(mode, sc); }));
+        var next = (project.scenarios || []).find(function (sc) { return plannerModeAllowed(mode, sc); });
+        if (!next) plan.mode = mode;
+        setPlanScenario(next);
       };
       var badge = mode === 'explore' ?
         (plannerModel()?.provider === 'fake' ? 'paper.fakeBadge' : 'paper.modelBadge') : 'paper.noModel';
@@ -161,7 +167,8 @@ export const JS_PAPER_PLANNER = String.raw`
     });
     restoreFocus(modes, modeFocus);
     byId('mode-msg').textContent = t(s && plan.mode === 'replay' && !s.terminalCheckConfigured
-      ? 'paper.noTerminal' : 'paper.analysisOptional');
+      ? 'paper.noTerminal' : plan.mode === 'explore' ? 'paper.exploreGuideHint' : 'paper.noAiShare');
+    byId('extra-field').hidden = plan.mode !== 'explore';
     var scenario = byId('scenario');
     var choices = (project.scenarios || []).filter(function (sc) { return plannerModeAllowed(plan.mode, sc); });
     scenario.replaceChildren(new Option(t('paper.selectScenario'), ''));
@@ -219,7 +226,7 @@ export const JS_PAPER_PLANNER = String.raw`
     return p && byId('duration-minutes').checkValidity() ? scalePreset(p, selectedMinutes()) : null;
   }
   function plannerModel() {
-    return state.project && (state.project.model || state.agentConfig);
+    return state.project && (state.project.model || modelByRole('primary'));
   }
   function plannerIssue(s, preset) {
     if (!s) {
@@ -229,6 +236,7 @@ export const JS_PAPER_PLANNER = String.raw`
     if (!plan.profiles.length) return 'paper.selectDevice';
     if (plan.profiles.length > 4) return 'paper.tooManyDevices';
     if (matchingBuilds(state.project, s).length && !byId('build-select').value) return 'paper.buildMissing';
+    if (s.mode === 'explore' && !state.project.gameGuide?.trim()) return 'pr.guideRequired';
     if (!preset || (s.mode === 'explore' && preset.maxModelCalls < 1)) return 'err.code.invalid_input';
     if (preset.pauseGameClockDuringDecision &&
         (s.mode !== 'explore' || (state.project.targets || []).some(function (target) { return target.id === s.targetId && target.type === 'https-url'; }))) return 'paper.learningLocalOnly';
@@ -246,6 +254,7 @@ export const JS_PAPER_PLANNER = String.raw`
     badge.className = 'paper-tag ' + (valid ? 'success' : 'warning');
     var err = byId('scope-error');
     err.hidden = valid; err.textContent = issue ? t(issue) : '';
+    byId('planner-edit-guide').hidden = issue !== 'pr.guideRequired';
     var deterministic = s && s.mode !== 'explore';
     var rows = [
       ['paper.modelLimit', deterministic ? '0' : preset && s ? t('paper.perProfile', { value: '≤ ' + preset.maxModelCalls }) : '—'],
@@ -262,13 +271,21 @@ export const JS_PAPER_PLANNER = String.raw`
       row.append(el('dt', '', t(r[0])), el('dd', '', r[1]));
       dl.appendChild(row);
     });
-    var model = plannerModel();
+    var model = plannerModel(), helper = modelByRole('helper');
     var share = byId('summary-sharing');
     var notice = deterministic ? 'paper.noAiShare' : !s ? 'paper.unknownAiShare'
-      : model && model.allowExternalModel ? 'paper.externalAiShare' : model ? 'paper.localAiShare' : 'paper.unknownAiShare';
+      : model && (model.allowExternalModel || helper?.allowExternalModel) ? 'paper.externalAiShare'
+        : model ? 'paper.localAiShare' : 'paper.unknownAiShare';
     share.replaceChildren(document.createTextNode(t(notice)));
-    if (s && !deterministic) share.appendChild(paperLink(
-      (model && (model.model || model.provider) ? (model.model || model.provider) + ' · ' : '') + t('nav.studio'), '#studio', 'text-action'));
+    if (s && !deterministic) {
+      var modelLines = el('dl', 'run-models');
+      [['st.primary', model], ['st.helper', helper]].forEach(function (row) {
+        var line = el('div');
+        line.append(el('dt', '', t(row[0])), el('dd', '', modelRoleLabel(row[1])));
+        modelLines.appendChild(line);
+      });
+      share.append(modelLines, paperLink(t('nav.studio'), '#studio', 'text-action'));
+    }
     var start = byId('start');
     start.disabled = !valid || state.starting || plan.pending;
     start.textContent = state.starting ? t('nw.starting') : t(count === 1 ? 'paper.queueOne' : 'paper.queue', { count: count });
@@ -282,6 +299,8 @@ export const JS_PAPER_PLANNER = String.raw`
     if (version > 0) body.buildVersion = version;
     var goal = byId('goal').value.trim();
     if (goal) body.goal = goal;
+    var extraInstruction = byId('extra-instruction').value.trim();
+    if (getPaperScenario()?.mode === 'explore' && extraInstruction) body.extraInstruction = extraInstruction;
     var minutes = selectedMinutes();
     if (minutes !== undefined) body.durationMinutes = minutes;
     var id = byId('idem').value.trim();
@@ -338,6 +357,7 @@ export const JS_PAPER_PLANNER = String.raw`
       body.appendChild(manage);
     });
   }
+  byId('planner-edit-guide').onclick = function () { if (state.project) goProjectGuide(state.project.projectId); };
   byId('open-add').onclick = function () { choosePaperProject(false); };
   byId('build-select').onchange = function (e) { plan.build = Number(e.target.value) || null; plan.key = null; renderPlanner(); };
   byId('compare-modes').onclick = function () {
@@ -379,9 +399,12 @@ export const JS_PAPER_PLANNER = String.raw`
     plan.scenarioId = s ? s.id : null;
     byId('preset').value = cfg.presetId || s?.preset || '';
     byId('goal').value = cfg.goal || '';
+    byId('extra-instruction').value = cfg.extraInstruction || '';
     byId('qa-template').value = '';
-    byId('playtime').value = cfg.durationMinutes ? 'custom' : '';
-    if (cfg.durationMinutes) byId('duration-minutes').value = cfg.durationMinutes;
+    var duration = cfg.durationMinutes;
+    if (plan.mode === 'explore' && duration && duration < 15) duration = 15;
+    byId('playtime').value = duration ? 'custom' : plan.mode === 'explore' ? '15' : '';
+    byId('duration-minutes').value = duration || 15;
     plan.key = null;
     renderPlanner();
     setMsg(t(s && (!cfg.buildVersion || byId('build-select').value) ? 'paper.planLoaded' : 'paper.buildMissing'), !s);
