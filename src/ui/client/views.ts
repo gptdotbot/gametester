@@ -918,15 +918,16 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
       setTimeout(function () { if (button.isConnected) button.textContent = t(key); }, 1500);
     };
     var fallback = function () {
+      var host = document.querySelector('dialog[open]') || document.body;
       var ta = document.createElement('textarea');
       ta.value = text;
       ta.setAttribute('readonly', '');
       ta.className = 'sr-only';
-      document.body.appendChild(ta);
+      host.appendChild(ta);
       ta.select();
       var ok = false;
       try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
-      document.body.removeChild(ta);
+      host.removeChild(ta);
       if (ok) done(); else fail();
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
