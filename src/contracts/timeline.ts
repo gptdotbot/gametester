@@ -66,6 +66,11 @@ const ModelDecisionEvent = z.object({
   completionTokens: z.number().int().nonnegative().optional(),
   inputBytes: z.number().int().nonnegative().optional(),
   costKind: z.string().optional(),
+  role: z.enum(["primary", "helper"]).optional(),
+  outcome: z.string().optional(),
+  escalationReason: z.string().optional(),
+  helperError: z.string().optional(),
+  confidence: z.number().min(0).max(1).optional(),
   gameClockPausedMs: z.number().nonnegative().optional(),
 });
 

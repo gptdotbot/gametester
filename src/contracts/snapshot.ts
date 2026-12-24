@@ -1,3 +1,4 @@
+import type { ThinkingLevel } from "./thinking.js";
 import type {
   Manifest,
   Preset,
@@ -41,8 +42,8 @@ export interface FrozenModelConfig {
   credentialFingerprint?: string | null;
   /** Environment variable name for manifest-declared credentials (never a value). */
   apiKeyEnv: string | null;
-  /** Reasoning effort frozen for OMP-backed decisions, when configured. */
-  thinkingLevel?: string | null;
+  /** Provider effort frozen at enqueue; null means provider default. */
+  thinkingLevel?: ThinkingLevel | null;
   connectionId: string | null;
   profileId: string | null;
   analysisEngine: "api" | "pi" | "omp";
@@ -92,6 +93,9 @@ export interface RunSnapshot {
    * settings at execution time.
    */
   modelConfig?: FrozenModelConfig;
+  helperModelConfig?: FrozenModelConfig | null;
+  gameGuide?: string | null;
+  extraInstruction?: string | null;
   createdAt: string;
 }
 
