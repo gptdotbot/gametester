@@ -211,6 +211,21 @@ it("offers the local QA preset for an existing project without rewriting its exp
       maxModelCalls: 12, maxModelAttempts: 15,
     });
     expect(JSON.parse(fs.readFileSync(source.manifest, "utf8"))).toEqual(manifest);
+    await page.goto(server.url + "/#new");
+    await visible(page, "#mode-cards input[value=explore]");
+    await page.locator("#mode-cards input[value=explore]").check();
+    if ((await page.locator("#planner-advanced").getAttribute("open")) === null) {
+      await page.locator("#planner-advanced summary").click();
+    }
+    await page.locator("#preset").selectOption("local-qa-learning");
+    expect(await page.locator("#summary-limits").textContent()).toMatch(/LEARNING|ÖĞRENME/);
+    await page.locator("#start").click();
+    await page.waitForURL(url => url.hash.startsWith("#batch/"));
+    const learningId = decodeURIComponent(new URL(page.url()).hash.split("/")[1]!);
+    const [learningRun] = service.getBatchSummary(learningId).runs;
+    expect(service.store.getRunSnapshot(learningRun!.runId)?.preset.pauseGameClockDuringDecision).toBe(true);
+    await visible(page, "#desk-active .desk-device-row");
+    expect(await page.locator("#desk-active").textContent()).toMatch(/LEARNING|ÖĞRENME/);
   } finally {
     await browser.close();
     await server.close();
