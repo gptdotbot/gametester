@@ -68,6 +68,8 @@ export const PresetSchema = z
     maxCostUsd: z.number().finite().nonnegative().max(1_000_000).optional(),
     maxArtifactBytes: z.number().int().min(1024).max(2_000_000_000).default(25_000_000),
     maxIdleMs: z.number().int().min(100).max(3600 * 1000).default(15000),
+    /** Explicit learning-only mode for local exploration; never real-time QA. */
+    pauseGameClockDuringDecision: z.boolean().optional(),
     perfSampling: z.boolean().default(false),
     perfSampleIntervalMs: z.number().int().min(200).max(60000).default(1000),
   })
@@ -310,6 +312,18 @@ export const BUILTIN_PRESETS: readonly Preset[] = [
     perfSampling: false,
     perfSampleIntervalMs: 1000,
   },
+  {
+    id: "local-qa-learning",
+    maxWallMs: 3_600_000,
+    maxActions: 7200,
+    maxModelCalls: 1000,
+    maxModelAttempts: 3000,
+    maxArtifactBytes: 500_000_000,
+    maxIdleMs: 120_000,
+    pauseGameClockDuringDecision: true,
+    perfSampling: false,
+    perfSampleIntervalMs: 1000,
+  },
 ];
 
 export interface ManifestValidationIssue {
@@ -389,6 +403,10 @@ export function validateManifestObject(raw: unknown): ParsedManifest {
         path: `scenarios.${s.id}`,
         message: "replay scenario requires route file or inline steps",
       });
+    }
+    if (preset?.pauseGameClockDuringDecision &&
+        (s.mode !== "explore" || targets.get(s.targetId)?.type === "https-url")) {
+      issues.push({ path: `scenarios.${s.id}.preset`, message: "Learning clock requires local exploratory gameplay" });
     }
     if (s.mode === "explore" && preset && preset.maxModelCalls < 1) {
       issues.push({
