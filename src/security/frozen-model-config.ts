@@ -7,6 +7,7 @@ import type { FrozenModelConfig } from "../contracts/snapshot.js";
 import {
   loadAgentConfig,
   resolveEffectiveAgentConfig,
+  resolveHelperAgentConfig,
   type EffectiveAgentConfig,
 } from "./agent-config-store.js";
 import { SecretStore, secretRefForConnection } from "./secret-store.js";
@@ -143,7 +144,7 @@ export function freezeModelConfig(manifest: Manifest, dataDir: string): FrozenMo
       secretRef: isFake ? null : secretRef,
       credentialFingerprint: isFake ? null : credentialFingerprint(secretValue),
       apiKeyEnv: null,
-      thinkingLevel: null,
+      thinkingLevel: !isFake && studio.thinkingLevel !== "default" ? studio.thinkingLevel ?? null : null,
       connectionId: isFake ? null : connectionId,
       profileId: isFake ? null : profileId,
       analysisEngine: studio.analysisEngine,
@@ -245,13 +246,41 @@ export function freezeModelConfig(manifest: Manifest, dataDir: string): FrozenMo
       ? credentialFingerprint(process.env[apiKeyEnv]?.trim())
       : credentialFingerprint(secretValue),
     apiKeyEnv,
-    thinkingLevel: null,
+    thinkingLevel: borrowOmpStudio && ompStudio.thinkingLevel !== "default" ? ompStudio.thinkingLevel ?? null : null,
     connectionId,
     profileId: borrowOmpStudio && !usesExplicitEnv
       ? (ompStudio.resolvedProfileId ?? ompStudio.activeProfileId ?? null)
       : null,
     analysisEngine: "omp",
     source: "manifest",
+  };
+}
+
+export function freezeHelperConfig(dataDir: string): FrozenModelConfig | null {
+  const raw = studioConfigAt(dataDir);
+  if (!raw) return null;
+  const helper = resolveHelperAgentConfig(raw, dataDir);
+  if (!helper) return null;
+  const secretRef = helper.secretRef ?? null;
+  return {
+    ...defaultFrozen(helper.language, "studio"),
+    provider: helper.provider,
+    model: helper.model,
+    baseUrl: helper.baseUrl,
+    allowExternalModel: helper.allowExternalModel,
+    externalTransferConsent: helper.allowExternalModel,
+    timeoutMs: helper.timeoutMs,
+    maxRetries: helper.maxRetries,
+    contextSize: numOrNull(helper.contextSize),
+    inputPrice: numOrNull(helper.inputPrice),
+    outputPrice: numOrNull(helper.outputPrice),
+    cacheReadPrice: numOrNull(helper.cacheReadPrice),
+    secretRef,
+    credentialFingerprint: credentialFingerprint(helper.apiKey),
+    connectionId: helper.resolvedConnectionId ?? null,
+    profileId: helper.resolvedProfileId ?? null,
+    thinkingLevel: helper.thinkingLevel === "default" ? null : helper.thinkingLevel ?? null,
+    analysisEngine: helper.analysisEngine,
   };
 }
 
