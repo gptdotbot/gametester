@@ -68,13 +68,13 @@ async function startDecisionMock(
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
-    req.on("end", () => {
+    req.on("end", async () => {
       state.requests++;
       const text = Buffer.concat(chunks).toString("utf-8");
       const body = JSON.parse(text) as Record<string, unknown>;
       state.bodies.push(body);
       state.bodyBytes.push(Buffer.byteLength(text, "utf-8"));
-      const decision = responder(state.requests, body);
+      const decision = await responder(state.requests, body);
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({
         choices: [{ message: { content: typeof decision === "string" ? decision : JSON.stringify(decision) } }],
@@ -153,6 +153,134 @@ async function runScenario(
 }
 
 describe("guarded action batching, bounded context and cost caps", () => {
+  it.each([false, true])("keeps timed gameplay real-time unless learning is explicitly enabled (%s)", async (learning) => {
+    const dir = tempDir("gqa-learning-clock-");
+    cleanups.push(() => removeDir(dir));
+    const site = writeSite(dir);
+    fs.writeFileSync(path.join(site, "index.html"), `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>
+      <button id="start" style="position:fixed;left:0;top:0;width:50vw;height:20vh">Start</button>
+      <button id="finish" style="position:fixed;left:0;top:20vh;width:50vw;height:20vh">Finish</button>
+      <p id="status" style="position:fixed;top:45vh">Ready</p>
+      <script>
+      const status = document.getElementById("status");
+      let timer, deadline;
+      document.getElementById("start").onclick = () => {
+        deadline = Date.now() + 1400;
+        status.textContent = "Playing";
+        timer = setTimeout(() => { status.textContent = "Expired"; }, 1400);
+      };
+      document.getElementById("finish").onclick = () => {
+        if (Date.now() < deadline && status.textContent === "Playing") {
+          clearTimeout(timer); status.textContent = "Done";
+        }
+      };
+      </script></body></html>`);
+    const mock = await startDecisionMock(async count => {
+      if (count === 1) return { plan: [{ action: TAP_A }] };
+      if (count === 2) {
+        await new Promise(resolve => setTimeout(resolve, 2200));
+        return { plan: [{ action: TAP_B }] };
+      }
+      return { plan: [], done: true };
+    });
+    cleanups.push(() => mock.close());
+    const service = new PlaytestService({ dataDir: dir });
+    cleanups.push(() => service.close());
+    service.registerProject(writeManifest(dir, site, mock.url, {
+      preset: { pauseGameClockDuringDecision: learning },
+      scenario: { terminalPostcondition: { type: "textVisible", text: "Done" } },
+    }));
+    const run = await runScenario(dir, path.join(dir, "manifest.yaml"), service);
+    expect(run.goalVerification).toBe(learning ? "verified_pass" : "verified_fail");
+    expect(run.verdict).toBe("partial");
+    expect(run.elapsedWallMs).toBeGreaterThanOrEqual(2200);
+    expect(mock.state.requests).toBe(3);
+    const metrics = JSON.parse(fs.readFileSync(path.join(dir, "runs", run.runId, "metrics.json"), "utf8"));
+    expect(metrics.clockMode).toBe(learning ? "learning-paused" : "real-time");
+    if (learning) {
+      expect(metrics.gameClockPausedMs).toBeGreaterThanOrEqual(2000);
+      expect(service.store.listCoverageRecords("efficiency")).toEqual([]);
+      const route = service.exportRunAsRoute(run.runId).route;
+      const actions = service.getTimeline(run.runId).filter(e => e.type === "action.intent");
+      expect(actions[1]!.gameClockPausedMs).toBeGreaterThanOrEqual(2000);
+      expect(route.steps[1]!.timing!.startMs).toBeLessThan(actions[1]!.tMs - 1800);
+      expect(fs.readFileSync(path.join(dir, "runs", run.runId, "report.md"), "utf8")).toContain("LEARNING ONLY");
+    } else {
+      expect(metrics.gameClockPausedMs).toBeUndefined();
+      expect(service.store.listCoverageRecords("efficiency")).toHaveLength(1);
+    }
+  }, 60000);
+
+  it("rejects learning clock for non-exploration or remote targets", () => {
+    const dir = tempDir("gqa-learning-scope-");
+    cleanups.push(() => removeDir(dir));
+    const site = writeSite(dir);
+    const service = new PlaytestService({ dataDir: dir });
+    cleanups.push(() => service.close());
+    const manifestPath = writeManifest(dir, site, "http://127.0.0.1:9/v1");
+    const manifest = YAML.parse(fs.readFileSync(manifestPath, "utf8"));
+    manifest.targets.push({ id: "remote", type: "https-url", url: "https://example.invalid/game", allowedOrigins: ["https://example.invalid"] });
+    manifest.scenarios.push({ id: "remote-explore", targetId: "remote", mode: "explore", preset: "explore", profile: "desktop", goal: "Explore" });
+    manifest.scenarios.push({ id: "smoke", targetId: "site", mode: "smoke", preset: "default", profile: "desktop" });
+    fs.writeFileSync(manifestPath, YAML.stringify(manifest));
+    service.registerProject(manifestPath);
+    for (const scenarioId of ["remote-explore", "smoke"]) {
+      expect(() => service.startRun({ projectId: "efficiency", scenarioId, presetId: "local-qa-learning" })).toThrow(/Learning clock requires local exploratory gameplay/);
+    }
+  });
+
+  it("aborts learning inference at the unchanged real wall deadline", async () => {
+    const dir = tempDir("gqa-learning-deadline-");
+    cleanups.push(() => removeDir(dir));
+    const site = writeSite(dir);
+    const mock = await startDecisionMock(async () => {
+      await new Promise(resolve => setTimeout(resolve, 4000));
+      return { plan: [{ action: TAP_A }] };
+    });
+    cleanups.push(() => mock.close());
+    const service = new PlaytestService({ dataDir: dir });
+    cleanups.push(() => service.close());
+    service.registerProject(writeManifest(dir, site, mock.url, {
+      preset: { pauseGameClockDuringDecision: true, maxWallMs: 2400 },
+    }));
+    const run = await runScenario(dir, path.join(dir, "manifest.yaml"), service);
+    expect(mock.state.requests).toBe(1);
+    expect(run.stopReason).toBe("time_limit");
+    expect(run.actionsCount).toBe(0);
+    expect(run.elapsedWallMs).toBeLessThan(4000);
+    expect(run.goalVerification).toBe("not_verified");
+  }, 60000);
+
+  it("keeps repeated failed model pixel guards as P3 hypotheses while recording failed checks", async () => {
+    const dir = tempDir("gqa-advisory-guard-");
+    cleanups.push(() => removeDir(dir));
+    const site = writeSite(dir);
+    const mock = await startDecisionMock(count => count <= 4
+      ? { plan: [{ action: TAP_B, postcondition: { type: "pixelChanged", minRatio: 0.5 } }, { action: TAP_A }] }
+      : { plan: [], done: true });
+    cleanups.push(() => mock.close());
+    const service = new PlaytestService({ dataDir: dir });
+    cleanups.push(() => service.close());
+    service.registerProject(writeManifest(dir, site, mock.url, {
+      preset: { maxModelCalls: 8, maxActions: 10 },
+      scenario: { terminalPostcondition: undefined },
+    }));
+    const run = await runScenario(dir, path.join(dir, "manifest.yaml"), service);
+    const findings = service.listFindings(run.runId, { limit: 50 }).findings;
+    expect(run.verdict).toBe("partial");
+    // A recovery fallback wait is permitted; the rejected guarded plan's
+    // speculative second tap must never be dispatched.
+    const inputs = service.getTimeline(run.runId).filter(e => e.type === "action.intent");
+    expect(inputs.some(e => JSON.stringify(e.input) === JSON.stringify(TAP_A))).toBe(false);
+    expect(run.actionsCount).toBeGreaterThanOrEqual(4);
+    expect(findings.some(f => f.class === "confirmed" || f.severity === "P1")).toBe(false);
+    expect(findings).toContainEqual(expect.objectContaining({
+      class: "hypothesis", severity: "P3", title: "Exploration guard not satisfied: Postcondition failed: pixelChanged",
+    }));
+    expect(service.getTimeline(run.runId).filter(e => e.type === "action.result" && e.postcondition?.ok === false)).toHaveLength(4);
+    expect(service.store.listArtifacts(run.runId).some(a => a.kind === "issue_png")).toBe(true);
+  }, 60000);
+
   it("continues local QA past 15 decisions and through repeated unchanged frames", async () => {
     const dir = tempDir("gqa-local-qa-");
     cleanups.push(() => removeDir(dir));
@@ -184,7 +312,14 @@ describe("guarded action batching, bounded context and cost caps", () => {
     expect(run.actionsCount).toBe(22);
     expect(mock.state.requests).toBe(22);
     expect(mock.state.bodies.some((body) => JSON.stringify(body.messages).includes("RECOVERY: Still stalled"))).toBe(true);
-    expect(mock.state.bodies.some((body) => JSON.stringify(body.messages).includes("data:image/png;base64,"))).toBe(true);
+    expect(mock.state.bodies.every((body) => !JSON.stringify(body.messages).includes("data:image/png;base64,"))).toBe(true);
+    for (const request of mock.state.bodies) {
+      const messages = request.messages as Array<{ content: unknown }>;
+      const parts = messages.at(-1)!.content as Array<{ image_url?: { url: string } }>;
+      const screenshot = parts.find(p => p.image_url)!.image_url!.url;
+      const decoded = jpeg.decode(Buffer.from(screenshot.split(",")[1]!, "base64"), { useTArray: true });
+      expect([decoded.width, decoded.height]).toEqual([1440, 900]);
+    }
     const findings = service.listFindings(run.runId, { limit: 50 }).findings;
     expect(findings).toContainEqual(expect.objectContaining({
       class: "hypothesis", title: "Stuck state detected during exploration",
@@ -299,7 +434,7 @@ describe("guarded action batching, bounded context and cost caps", () => {
     expect(findings.some((f) => f.title.includes("probe.screen"))).toBe(true);
   }, 60000);
 
-  it("sends a model-sized JPEG frame, keeps black-box prompts free of probes/analysis and records input bytes", async () => {
+  it("sends a native-size JPEG frame, keeps black-box prompts free of probes/analysis and records input bytes", async () => {
     const dir = tempDir("gqa-eff-frame-");
     cleanups.push(() => removeDir(dir));
     const site = writeSite(dir);
@@ -399,9 +534,8 @@ describe("guarded action batching, bounded context and cost caps", () => {
     const base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, "");
     const decoded = jpeg.decode(Buffer.from(base64, "base64"), { useTArray: true, formatAsRGBA: true });
     // Mobile emulation viewport is 390x844 CSS px; DPR 3 is handled by Chromium, model frame stays CSS-scaled/readable.
-    expect(decoded.width).toBeLessThanOrEqual(960);
-    expect(decoded.width).toBeGreaterThan(200);
-    expect(decoded.height / decoded.width).toBeCloseTo(844 / 390, 2);
+    expect(decoded.width).toBe(390);
+    expect(decoded.height).toBe(844);
     const observation = service.getTimeline(run.runId).find((e) => e.type === "observation.captured");
     expect(observation && observation.type === "observation.captured" ? observation.viewportCss : null).toEqual({ width: 390, height: 844 });
   }, 60000);
