@@ -193,7 +193,22 @@ it("offers the local QA preset for an existing project without rewriting its exp
     await page.goto(server.url + "/#new");
     await visible(page, "#mode-cards input[value=explore]");
     await page.locator("#mode-cards input[value=explore]").check();
-    await page.locator("#planner-advanced summary").click();
+    expect(await page.locator("#planner-advanced").getAttribute("open")).not.toBeNull();
+    expect(await page.locator("#playtime").inputValue()).toBe("15");
+    expect(await page.locator('#playtime option[value="5"]').isDisabled()).toBe(true);
+    expect(await page.locator("#start").isDisabled()).toBe(true);
+    await page.locator("#planner-edit-guide").click();
+    await page.waitForURL(url => url.hash === "#projects");
+    const editor = page.locator("#paper-dialog textarea[name=gameGuide]");
+    await editor.fill("Drag a block into the matching gate. Finish every gate and press Next Level.");
+    await page.locator("#paper-dialog button[type=submit]").click();
+    await expect.poll(async () => (await page.request.get(server.url + "/api/projects/gate-workshop").then(r => r.json())).gameGuide)
+      .toContain("Next Level");
+    await page.goto(server.url + "/#new");
+    await visible(page, "#mode-cards input[value=explore]");
+    await page.locator("#mode-cards input[value=explore]").check();
+    expect(await page.locator("#analysis").count()).toBe(0);
+    await page.locator("#extra-instruction").fill("Prioritize level transitions.");
     expect(await page.locator("#preset").inputValue()).toBe("explore");
     expect(await page.locator("#summary-limits").textContent()).toContain("12");
     await page.locator("#playtime").selectOption("60");
@@ -206,6 +221,9 @@ it("offers the local QA preset for an existing project without rewriting its exp
     const [run] = service.getBatchSummary(id).runs;
     expect(service.store.getRunSnapshot(run!.runId)?.preset).toMatchObject({
       id: "local-qa", maxWallMs: 3_600_000, maxModelCalls: 1000, maxModelAttempts: 3000,
+    });
+    expect(service.store.getRunSnapshot(run!.runId)).toMatchObject({
+      gameGuide: expect.stringContaining("Next Level"), extraInstruction: "Prioritize level transitions.",
     });
     expect(service.loadProject("gate-workshop").parsed.presets.get("explore")).toMatchObject({
       maxModelCalls: 12, maxModelAttempts: 15,
