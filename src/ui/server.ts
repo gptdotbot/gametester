@@ -215,9 +215,8 @@ function createProject(service: PlaytestService, body: unknown) {
     }
     yaml = YAML.stringify({
       version: 1, projectId, name: input.name || name, targets: [target],
-      presets: [{ id: "explore", maxModelCalls: 12 }],
       scenarios: [
-        { id: "explore", targetId: "game", mode: "explore", profile: "desktop", preset: "explore",
+        { id: "explore", targetId: "game", mode: "explore", profile: "desktop", preset: "local-qa",
           goal: "Start the game and explore its main gameplay loop." },
         { id: "smoke", targetId: "game", mode: "smoke", profile: "desktop", preset: "default" },
       ],

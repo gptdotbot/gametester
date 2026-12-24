@@ -173,3 +173,48 @@ it("uses the real Paper planner, versioned builds, saved plans, queued batches, 
     removeDir(dir);
   }
 }, 120000);
+
+it("offers the local QA preset for an existing project without rewriting its explicit cap", async () => {
+  const dir = tempDir("gqa-paper-local-qa-");
+  const source = fixture(dir);
+  const manifest = JSON.parse(fs.readFileSync(source.manifest, "utf8"));
+  manifest.presets = [{ id: "explore", maxModelCalls: 12, maxModelAttempts: 15 }];
+  manifest.scenarios = [{
+    id: "legacy-explore", targetId: "game", mode: "explore", profile: "desktop",
+    preset: "explore", goal: "Explore the game for problems",
+  }];
+  fs.writeFileSync(source.manifest, JSON.stringify(manifest));
+  const service = new PlaytestService({ dataDir: path.join(dir, "data") });
+  service.registerProject(source.manifest);
+  const server = await startUiServer({ service, port: 0 });
+  const browser = await chromium.launch({ headless: true, chromiumSandbox: process.env.GAMEPLAY_QA_CHROMIUM_NO_SANDBOX !== "1" });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+    await page.goto(server.url + "/#new");
+    await visible(page, "#mode-cards input[value=explore]");
+    await page.locator("#mode-cards input[value=explore]").check();
+    await page.locator("#planner-advanced summary").click();
+    expect(await page.locator("#preset").inputValue()).toBe("explore");
+    expect(await page.locator("#summary-limits").textContent()).toContain("12");
+    await page.locator("#playtime").selectOption("60");
+    expect(await page.locator("#summary-limits").textContent()).toContain("12");
+    await page.locator("#preset").selectOption("local-qa");
+    expect(await page.locator("#summary-limits").textContent()).toContain("1000");
+    await page.locator("#start").click();
+    await page.waitForURL(url => url.hash.startsWith("#batch/"));
+    const id = decodeURIComponent(new URL(page.url()).hash.split("/")[1]!);
+    const [run] = service.getBatchSummary(id).runs;
+    expect(service.store.getRunSnapshot(run!.runId)?.preset).toMatchObject({
+      id: "local-qa", maxWallMs: 3_600_000, maxModelCalls: 1000, maxModelAttempts: 3000,
+    });
+    expect(service.loadProject("gate-workshop").parsed.presets.get("explore")).toMatchObject({
+      maxModelCalls: 12, maxModelAttempts: 15,
+    });
+    expect(JSON.parse(fs.readFileSync(source.manifest, "utf8"))).toEqual(manifest);
+  } finally {
+    await browser.close();
+    await server.close();
+    service.close();
+    removeDir(dir);
+  }
+}, 45000);

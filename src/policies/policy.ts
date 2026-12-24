@@ -82,6 +82,7 @@ export interface ModelUsage {
 export interface PolicyDecision {
   plan: PlannedAction[];
   done?: boolean;
+  /** Advisory stagnation/recovery signal, not a terminal decision. */
   stuck?: boolean;
   note?: string;
   source: string;

@@ -170,7 +170,7 @@ describe("ExplorePolicy", () => {
     await expect(policy.decide(context())).rejects.toBeInstanceOf(ProviderError);
   });
 
-  it("walks the stuck recovery ladder: recovery hint -> reload -> stuck done", async () => {
+  it("walks the stuck recovery ladder and continues after repeated stagnation", async () => {
     let sawAlternative = false;
     const provider: ModelProvider = {
       name: "stub-recovery",
@@ -188,20 +188,18 @@ describe("ExplorePolicy", () => {
     const policy = new ExplorePolicy({ provider });
     const ctx = context();
     ctx.memory.lastActionSignature = "wait:100";
-    let sawReload = false;
-    let sawStuck = false;
-    for (let i = 0; i < 40 && !sawStuck; i++) {
+    let reloads = 0;
+    let recoveryDecisions = 0;
+    for (let i = 0; i < 40; i++) {
       const decision = await policy.decide(ctx);
-      const kind = decision.plan[0]?.spec.kind;
-      if (kind === "reload") {
-        sawReload = true;
-      } else if (decision.done && decision.stuck) {
-        sawStuck = true;
-      }
+      expect(decision.done).not.toBe(true);
+      expect(decision.plan.length).toBeGreaterThan(0);
+      if (decision.plan[0]?.spec.kind === "reload") reloads++;
+      else if (decision.stuck) recoveryDecisions++;
     }
     expect(sawAlternative).toBe(true);
-    expect(sawReload).toBe(true);
-    expect(sawStuck).toBe(true);
+    expect(reloads).toBe(1);
+    expect(recoveryDecisions).toBeGreaterThan(2);
   });
 });
 

@@ -673,7 +673,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
   let fatalActionError: string | null = null;
   let unsafeNavigation: string | null = null;
   let cancelHit = false;
-  let stuckHit = false;
+  let stuckObservationId: string | null = null;
   let budgetStop: BudgetStopReason | null = null;
   let stopReason: StopReason = "goal_completed";
   let deadlineHit = false;
@@ -693,7 +693,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
   const deadlineTimer = setTimeout(() => {
     deadlineHit = true;
     abortController.abort();
-  }, preset.maxWallMs);
+  }, Math.max(0, preset.maxWallMs - budget.elapsedWallMs()));
   deadlineTimer.unref?.();
 
   const markAborted = (): StopReason => {
@@ -1325,13 +1325,11 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       }
       ingestProposedFindings(decision.findings, currentObs);
 
+      if (decision.stuck && !stuckObservationId) {
+        stuckObservationId = currentObs.observationId;
+      }
       if (decision.done) {
-        if (decision.stuck) {
-          stuckHit = true;
-          stopReason = "stuck_limit";
-        } else {
-          stopReason = "goal_completed";
-        }
+        stopReason = "goal_completed";
         break;
       }
       if (decision.plan.length === 0) {
@@ -1349,7 +1347,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
           markAborted();
           break outer;
         }
-        const bcheck = budget.check();
+        const bcheck = budget.check({ committedDecision: modelCalls > 0 });
         if (!bcheck.ok) {
           budgetStop = bcheck.reason;
           stopReason = bcheck.reason;
@@ -1686,7 +1684,6 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
     fatalActionError: (): string | null => fatalActionError,
     unsafeNavigation: (): string | null => unsafeNavigation,
     cancelHit: (): boolean => cancelHit,
-    stuckHit: (): boolean => stuckHit,
     budgetStop: (): BudgetStopReason | null => budgetStop,
     stopReason: (): StopReason => stopReason,
   };
@@ -1847,6 +1844,30 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       }
     }
 
+    // A decision-count budget can be reached immediately after a valid final
+    // move. Independently check an explicitly configured goal without asking
+    // the model again. A budget-stopped exploration is still partial; an unmet
+    // goal at that point is not itself proof of a game defect.
+    if (finalStopReason === "budget_limit" && scenario.mode === "explore" &&
+        explicitTerminal && independentTerminal && finalDriver && execObs &&
+        lastObservation.before && lastObservation.before.observationId !== execObs.observationId &&
+        !abortController.signal.aborted) {
+      try {
+        const vr = await finalDriver.checkPostcondition(
+          independentTerminal, lastObservation.before, execObs, abortController.signal,
+        );
+        postconditionChecks++;
+        goalVerification = vr.ok ? "verified_pass" : "verified_fail";
+        if (!vr.ok) postconditionFailures++;
+      } catch (err) {
+        if (isAbortError(err) || abortController.signal.aborted) {
+          markAborted();
+          finalStopReason = snap.stopReason();
+        }
+        goalVerification = "not_verified";
+      }
+    }
+
     // Exploration that ended without an independent terminal verifier is
     // reported as exploration_completed, never goal_completed.
     if (finalStopReason === "goal_completed" && scenario.mode === "explore" && !independentTerminal) {
@@ -1855,7 +1876,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       goalVerification = transitionOnlyTerminal ? "not_verified" : "not_configured";
     }
 
-    if (snap.stuckHit() && execObs) {
+    if (stuckObservationId) {
       findings.push({
         findingId: newFindingId(),
         runId,
@@ -1864,8 +1885,8 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         confidence: "low",
         category: "hypothesis",
         title: "Stuck state detected during exploration",
-        description: "Visual stagnation or action loop detected; recovery attempts exhausted. Not labeled as a game bug.",
-        evidenceIds: [execObs.observationId],
+        description: "Visual stagnation or an action loop triggered recovery/replanning. The run continued within its budgets. This is not a confirmed game bug.",
+        evidenceIds: [stuckObservationId],
         reproduction: `scenario=${scenario.id}`,
         validationNote: null,
         createdAt: new Date().toISOString(),
@@ -1974,10 +1995,6 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       state = "blocked";
       verdict = "inconclusive";
       finalStopReason = "harness_error";
-    } else if (snap.stuckHit()) {
-      state = "blocked";
-      verdict = "inconclusive";
-      finalStopReason = "stuck_limit";
     } else if (snap.unsafeNavigation()) {
       state = "failed";
       verdict = "inconclusive";

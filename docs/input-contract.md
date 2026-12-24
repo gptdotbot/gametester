@@ -106,9 +106,10 @@ Profiles may set `locale` (default `en-US`) and `audioMuted` (default `true`); `
 `maxWallMs`, `maxActions`, `maxModelCalls`, `maxArtifactBytes`, `maxIdleMs`, `perfSampling`, `perfSampleIntervalMs`.
 
 - `maxModelCalls: 0` does not mean a zero-call cap on non-explore presets (treated as unlimited); manifest validation requires `≥ 1` for `explore` scenarios.
+- The built-in `local-qa` preset is the default for new UI-generated exploratory scenarios: one hour, 1,000 model decisions, 3,000 real attempts, 7,200 actions, 500 MB evidence and 120-second idle limit. Select it explicitly for existing projects rather than silently overriding their configured caps. No cost cap is implied, and provider consent, credential, egress and optional hard cost constraints still apply.
 - Model budget accounting tracks decisions and real HTTP attempts separately. Every HTTP attempt (including 429/5xx retries) is checked against the global budget before the request; `maxModelCalls=1` permits at most one HTTP request. Token usage is tracked separately.
 - A hard wall-time deadline aborts navigation, retries and postcondition waits through an `AbortSignal`; cleanup and finalization run under a separate bounded grace period.
-- `time_limit` alone is not `failed`.
+- `time_limit` alone is not `failed`. A count-budget stop also remains partial; when a final admitted exploration action leaves an independently verifiable explicit goal, the runner checks that goal without another model call. An unmet goal at a budget stop is not itself a confirmed game defect.
 - When `maxArtifactBytes` is exceeded, `ScreenshotManager` drops new images (`metrics.screenshotsDropped`) without deleting existing evidence.
 - The timeline JSONL has its own disk size cap (further events are dropped and counted) and is gzip-compressed with a streaming pipeline on finalize (never loaded whole into RAM).
 - At `start_run`, the resolved manifest, target, scenario, route steps/hash, profile, preset, permissions and static-dir build digest are stored as an immutable snapshot in SQLite. Workers and crash recovery execute only from that snapshot; a changed registry affects only new runs, and a changed `static-dir` build hash blocks the run (`blocked` / `inconclusive` / `harness_error` with `build_changed`).

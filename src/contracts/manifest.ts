@@ -299,6 +299,17 @@ export const BUILTIN_PRESETS: readonly Preset[] = [
     perfSampling: false,
     perfSampleIntervalMs: 1000,
   },
+  {
+    id: "local-qa",
+    maxWallMs: 3_600_000,
+    maxActions: 7200,
+    maxModelCalls: 1000,
+    maxModelAttempts: 3000,
+    maxArtifactBytes: 500_000_000,
+    maxIdleMs: 120_000,
+    perfSampling: false,
+    perfSampleIntervalMs: 1000,
+  },
 ];
 
 export interface ManifestValidationIssue {
