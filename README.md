@@ -70,6 +70,25 @@ Open the printed `http://127.0.0.1:<port>` URL. The UI can start and cancel runs
 
 LAN mode is opt-in with `gameplay-qa ui --allow-lan` (or `npm run serve -- --allow-lan`). Use it only on a trusted private network: Host and Origin checks reduce cross-site and DNS-rebinding risk but are not authentication, and there is no login or user isolation.
 
+For a fresh AI exploration test, save a short **Game Guide** in the project:
+genre, objective, controls, symbols, and common transitions. A ZIP or URL can be
+registered before the guide is ready. Paste your own guide, use the copyable
+prompt with another agent, or request a draft from the helper for a selected
+local build. Draft generation reads a bounded set of source snippets; it never
+runs the game or saves the guide automatically.
+
+In **Agent Studio**, save provider connections and credentials separately from
+model profiles. Choose one primary and at most one optional helper. The primary
+plays by default. The helper provides brief advice only when progress stalls and
+never sends browser inputs. Reasoning levels are model/endpoint specific;
+**Default** leaves the provider setting untouched. Reports identify the role
+and requested effort, not any hidden provider reasoning level.
+
+New AI exploration tests in the UI, CLI and MCP default to 15 minutes and cannot
+start with less. Test-specific instructions are separate from the guide. The
+guide, profile identities, and effort are pinned when queued. Historical resume
+and deterministic replay keep their own snapshots and budgets.
+
 ## MCP over stdio
 
 Configure an MCP client to launch the built CLI:
