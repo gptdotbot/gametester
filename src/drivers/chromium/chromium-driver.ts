@@ -120,13 +120,19 @@ const DOM_SNAPSHOT_FN = (selector: string): DomSnapshot => {
   } catch {
     probe = null;
   }
-  const visibleBox = (box: DOMRect) => box.width > 0 && box.height > 0 &&
-    box.bottom > 0 && box.right > 0 && box.top < window.innerHeight && box.left < window.innerWidth;
-  const visible = (el: Element) => {
-    const style = getComputedStyle(el);
-    return style.visibility !== "hidden" && style.visibility !== "collapse" && style.display !== "none" &&
-      style.opacity !== "0" && el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true }) &&
-      visibleBox(el.getBoundingClientRect());
+  // Method syntax keeps this serialized browser callback self-contained under
+  // both tsc and tsx/esbuild (which decorates named local functions).
+  const visibility = {
+    box(box: DOMRect) {
+      return box.width > 0 && box.height > 0 && box.bottom > 0 && box.right > 0 &&
+        box.top < window.innerHeight && box.left < window.innerWidth;
+    },
+    element(el: Element) {
+      const style = getComputedStyle(el);
+      return style.visibility !== "hidden" && style.visibility !== "collapse" && style.display !== "none" &&
+        style.opacity !== "0" && el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true }) &&
+        this.box(el.getBoundingClientRect());
+    },
   };
   // Bounded, viewport-visible text rather than a hidden scene or whole document.
   const parts: string[] = [];
@@ -140,16 +146,16 @@ const DOM_SNAPSHOT_FN = (selector: string): DomSnapshot => {
       const parent = node.parentElement;
       const text = node.textContent?.trim();
       if (!parent || !text || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(parent.tagName)) continue;
-      if (parent.closest("[hidden], [aria-hidden='true']") || !visible(parent)) continue;
+      if (parent.closest("[hidden], [aria-hidden='true']") || !visibility.element(parent)) continue;
       range.selectNodeContents(node);
-      if (!visibleBox(range.getBoundingClientRect())) continue;
+      if (!visibility.box(range.getBoundingClientRect())) continue;
       const part = text.slice(0, 2000 - length);
       parts.push(part);
       length += part.length + 1;
     }
   }
   const bodyText = parts.join("\n");
-  const interactive = [...document.querySelectorAll(selector)].slice(0, 1200).filter(visible).length;
+  const interactive = [...document.querySelectorAll(selector)].slice(0, 1200).filter(el => visibility.element(el)).length;
   return {
     title: document.title ?? "",
     url: window.location.href,
