@@ -15,7 +15,8 @@ import { z } from "zod";
 import { AppError, InvalidInputError } from "../contracts/errors.js";
 import YAML from "yaml";
 import { AgentConfig, ModelRequest } from "../contracts/agent-config.js";
-import { IdSchema, ManifestValidationError } from "../contracts/manifest.js";
+import { ApiThinkingLevels, isOpenRouter, thinkingRequest } from "../contracts/thinking.js";
+import { GameGuideSchema, IdSchema, ManifestValidationError } from "../contracts/manifest.js";
 import { runOmpJson } from "../policies/providers/omp-rpc.js";
 import {
   AgentConfigError,
@@ -27,6 +28,9 @@ import {
 import { isTerminalState } from "../contracts/run.js";
 import { InvalidTransitionError } from "../runner/state-machine.js";
 import { PlaytestService } from "../runner/service.js";
+import { buildProvider } from "../runner/executor.js";
+import { freezeHelperConfig, FrozenConfigError } from "../security/frozen-model-config.js";
+import { sanitizeForLog } from "../security/redaction.js";
 import { RunNotFoundError } from "../runner/store.js";
 import { TOOL_VERSION, writeFileAtomic } from "../report/exporter.js";
 import { TimelineTail } from "../evidence/recorder.js";
@@ -113,14 +117,20 @@ function checkModelOrigin(url: URL, allowExternalModel: boolean) {
 
 async function discoverModels(file: string, body: unknown) {
   const request = ModelRequest.parse(body);
-  const base = normalizeBase(request.baseUrl);
-  const url = new URL(base + "/models");
-  checkModelOrigin(url, request.allowExternalModel);
-  let key = request.apiKey;
-  if (!key) {
-    const saved = readAgentConfig(file);
-    if (normalizeBase(saved.baseUrl) === base) key = saved.apiKey;
+  const saved = readAgentConfig(file);
+  const connection = request.connectionId
+    ? saved.connections?.find((c) => c.id === request.connectionId)
+    : undefined;
+  if (request.connectionId && !connection) throw new UiHttpError(404, "unknown_connection", "Unknown saved connection.");
+  const base = normalizeBase(connection?.baseUrl ?? request.baseUrl);
+  if (!base || (connection && request.baseUrl && base !== normalizeBase(request.baseUrl))) {
+    throw new UiHttpError(400, "invalid_input", "The saved connection's API address does not match.");
   }
+  const url = new URL(base + "/models");
+  checkModelOrigin(url, connection?.allowExternalModel ?? request.allowExternalModel);
+  const key = connection
+    ? connection.apiKey ?? ""
+    : request.apiKey || (normalizeBase(saved.baseUrl) === base ? saved.apiKey : "");
   const signal = AbortSignal.timeout(35_000);
   try {
     const response = await fetch(url, {
@@ -138,8 +148,19 @@ async function discoverModels(file: string, body: unknown) {
       if (typeof row.id !== "string" || !row.id.trim() || (key && row.id.includes(key))) return [];
       const context = numeric(row.context_length ?? row.context_window ?? row.max_context_tokens);
       const pricing = row.pricing as Record<string, unknown> | undefined;
+      const architecture = row.architecture as Record<string, unknown> | undefined;
+      const modalities = architecture?.input_modalities ?? row.input_modalities;
+      const reasoning = row.reasoning as Record<string, unknown> | undefined;
+      const declaredLevels = isOpenRouter(base) ? reasoning?.supported_efforts : row.supported_reasoning_efforts;
+      const thinkingLevels = ApiThinkingLevels.filter(level =>
+        (declaredLevels === null && isOpenRouter(base) ||
+          Array.isArray(declaredLevels) && declaredLevels.includes(level)) &&
+        (level !== "none" || reasoning?.mandatory !== true),
+      );
       return [{
         id: row.id.trim(),
+        supportsImage: Array.isArray(modalities) ? modalities.includes("image") : null,
+        thinkingLevels,
         contextLength: context && Number.isSafeInteger(context) ? context : undefined,
         inputPrice: perMillion(pricing?.prompt ?? pricing?.input),
         outputPrice: perMillion(pricing?.completion ?? pricing?.output),
@@ -262,17 +283,22 @@ const GameAnalysis = z.object({
   }).strict()).length(3).refine(items => new Set(items.map(p => p.goal.toLowerCase())).size === 3),
 }).strict();
 
-function collectStaticGameContext(dir: string): { files: string[]; snippets: Array<{ file: string; content: string }> } | null {
+function collectStaticGameContext(dir: string, guideOnly = false): { files: string[]; snippets: Array<{ file: string; content: string }> } | null {
   try {
     const absDir = path.resolve(dir);
     if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) return null;
     const files: string[] = [];
     const snippets: Array<{ file: string; content: string }> = [];
-    const textExts = new Set([".html", ".htm", ".js", ".mjs", ".ts", ".json", ".css"]);
+    const textExts = new Set(guideOnly
+      ? [".html", ".htm", ".js", ".mjs", ".ts", ".md"]
+      : [".html", ".htm", ".js", ".mjs", ".ts", ".json", ".css"]);
+    let entriesVisited = 0;
     const candidates: Array<{ rel: string; abs: string; size: number; priority: number }> = [];
     const walk = (cur: string, depth: number) => {
       if (depth > 4 || files.length >= 200) return;
       for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+        if (++entriesVisited > 400) break;
+        if (guideOnly && /(?:^|[-_.])(?:secret|secrets|credential|credentials|auth|token|tokens|local|vendors?|licenses?)(?:$|[-_.])/i.test(entry.name)) continue;
         if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.name === "__MACOSX") continue;
         const full = path.join(cur, entry.name);
         const rel = path.relative(absDir, full).split(path.sep).join("/");
@@ -301,12 +327,53 @@ function collectStaticGameContext(dir: string): { files: string[]; snippets: Arr
       if (budget <= 0 || snippets.length >= 8) break;
       const raw = fs.readFileSync(c.abs, "utf-8");
       const slice = raw.slice(0, Math.min(raw.length, Math.min(5000, budget)));
-      snippets.push({ file: c.rel, content: slice });
+      snippets.push({ file: c.rel, content: guideOnly ? sanitizeForLog(slice, 5000) : slice });
       budget -= slice.length;
     }
     return { files: files.slice(0, 120), snippets };
   } catch {
     return null;
+  }
+}
+
+async function draftGameGuide(service: PlaytestService, projectId: string, signal: AbortSignal) {
+  const { parsed, baseDir } = service.loadProject(projectId);
+  const target = parsed.manifest.targets[0];
+  if (target?.type !== "static-dir") {
+    throw new UiHttpError(400, "source_unavailable", "Source analysis requires a local game build. Paste a guide for URL projects.");
+  }
+  const helper = freezeHelperConfig(service.dataDir);
+  if (!helper) throw new UiHttpError(400, "helper_required", "Assign a helper model, or paste a guide manually.");
+  let built: ReturnType<typeof buildProvider>;
+  try {
+    built = buildProvider(helper, service.dataDir, undefined);
+  } catch (err) {
+    if (err instanceof FrozenConfigError) throw new UiHttpError(400, err.code, err.message);
+    throw err;
+  }
+  try {
+    const source = collectStaticGameContext(path.resolve(baseDir, target.dir), true);
+    if (!source?.snippets.length) throw new UiHttpError(400, "source_unavailable", "No supported game source files were found. Paste a guide manually.");
+    const result = await built.provider.decide({
+      runId: randomUUID(), goal: "Draft a compact player guide for this game from the selected build.",
+      stepIndex: 0, maxSteps: 0, allowReload: false, allowedActions: [],
+      observation: {
+        observationId: "guide", seq: 0, url: "", title: parsed.manifest.name,
+        textSummary: "", probe: null, viewportCss: { width: 0, height: 0 },
+      },
+      memory: { currentScreen: "", knownControls: [], lastSteps: [], findings: [] },
+      screenshotDataUrl: null,
+      guideEvidence: JSON.stringify(source.snippets).slice(0, 24_000),
+    }, signal);
+    const draft = GameGuideSchema.safeParse(result.memoryUpdate?.learnedMechanics);
+    if (!draft.success) throw new UiHttpError(502, "invalid_guide", "The helper did not return a usable game guide. Retry or paste one manually.");
+    return { gameGuide: sanitizeForLog(draft.data, 4000) };
+  } catch (err) {
+    if (err instanceof UiHttpError) throw err;
+    if (signal.aborted) throw new UiHttpError(504, "model_timeout", "The guide request was cancelled or timed out.");
+    throw new UiHttpError(502, "analysis_failed", "Could not obtain a guide from the helper. Check its API connection.");
+  } finally {
+    try { await built.provider.dispose?.(); } finally { built.cleanup(); }
   }
 }
 
@@ -501,6 +568,7 @@ async function analyzeGame(
     cacheReadPrice: config.cacheReadPrice ?? null,
     timeoutMs: config.timeoutMs ?? 90000,
     maxRetries: config.maxRetries ?? 2,
+    thinkingLevel: config.thinkingLevel,
     externalTransferConsent: config.allowExternalModel,
   });
   const lookupCache = (contentDigest: string | null) => {
@@ -681,6 +749,7 @@ async function analyzeGame(
     const requestPayload = {
       model: config.model,
       temperature: 0,
+      ...thinkingRequest(config.baseUrl, config.thinkingLevel),
       messages: [
         { role: "system", content: prompt },
         { role: "user", content: [
@@ -800,6 +869,7 @@ const StartRunBody = z
     projectId: z.string().min(1),
     scenarioId: z.string().min(1),
     goal: z.string().max(16_000).refine(value => !!value.trim()).optional(),
+    extraInstruction: z.string().max(4000).optional(),
     durationMinutes: z.number().int().min(1).max(180).optional(),
     profileId: z.string().min(1).optional(),
     /** Multiple profiles in one batch (e.g. ["desktop","mobile-portrait"]). */
@@ -1113,7 +1183,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     }
 
     const uploadZip = method === "POST" && url.pathname === "/api/projects/upload-zip";
-    if (method === "POST" || method === "DELETE") {
+    if (method === "POST" || method === "PUT" || method === "DELETE") {
       const origin = req.headers.origin;
       const originLower = origin?.toLowerCase();
       const originAllowed =
@@ -1130,7 +1200,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
         sendJson(res, 403, { error: "forbidden", message: "Cross-site request rejected" });
         return;
       }
-      if (method === "POST") {
+      if (method === "POST" || method === "PUT") {
         const contentType = (req.headers["content-type"] ?? "").toLowerCase().split(";")[0]!.trim();
         const allowed = uploadZip ? ["application/zip", "application/octet-stream"] : ["application/json"];
         if (!allowed.includes(contentType)) {
@@ -1305,6 +1375,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
                 cacheReadPrice: config.cacheReadPrice ?? null,
                 timeoutMs: config.timeoutMs ?? 90000,
                 maxRetries: config.maxRetries ?? 2,
+                thinkingLevel: config.thinkingLevel,
                 externalTransferConsent: config.allowExternalModel,
               });
               currentKey = computed.key;
@@ -1337,6 +1408,13 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
       if (method === "POST" && segments.length === 4 && segments[1] === "projects" && segments[3] === "analyze") {
         const projectId = segments[2]!;
         const forceRefresh = url.searchParams.get("refresh") === "1";
+        if (url.searchParams.get("guide") === "1") {
+          const controller = new AbortController();
+          res.once("close", () => { if (!res.writableEnded) controller.abort(); });
+          const draft = await draftGameGuide(service, projectId, controller.signal);
+          if (!res.destroyed) sendJson(res, 200, draft);
+          return;
+        }
         if (url.searchParams.get("stream") !== "1") {
           const controller = new AbortController();
           res.once("close", () => {
@@ -1375,6 +1453,12 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           analysisJobs.set(projectId, job);
           void runBackgroundAnalysis(projectId, job, { forceRefresh });
         }
+        return;
+      }
+
+      if (method === "PUT" && segments.length === 4 && segments[1] === "projects" && segments[3] === "game-guide") {
+        const { gameGuide } = z.object({ gameGuide: z.string().trim().max(4000) }).strict().parse(await readJsonBody(req));
+        sendJson(res, 200, service.saveGameGuide(segments[2]!, gameGuide));
         return;
       }
 
@@ -1471,7 +1555,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
         if (body.version !== undefined && body.version !== plan.version) {
           throw new UiHttpError(409, "conflict", "This plan has changed. Load the latest version before queuing it.");
         }
-        const result = service.runTestPlan(segments[2], { idempotencyKey: body.idempotencyKey });
+        const result = service.runTestPlan(segments[2], { idempotencyKey: body.idempotencyKey, guidedStart: true });
         sendJson(res, result.created ? 201 : 200, {
           batchId: result.batchId,
           created: result.created,
@@ -1510,13 +1594,14 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
               projectId: body.projectId,
               scenarioId: body.scenarioId,
               goal: body.goal,
+              extraInstruction: body.extraInstruction,
               durationMinutes: body.durationMinutes,
               profileId: body.profileId,
               profileIds: body.profileIds,
               presetId: body.presetId,
               buildVersion: body.buildVersion,
               idempotencyKey: body.idempotencyKey ?? null,
-            });
+            }, { guidedStart: true });
             sendJson(res, result.created ? 201 : 200, {
               run: result.runs[0],
               runs: result.runs,
@@ -1582,10 +1667,11 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
               profileId: prev.profileId,
               presetId: prev.presetId,
               goal: nextGoal,
-              durationMinutes,
+              extraInstruction: snap?.extraInstruction ?? undefined,
+              durationMinutes: mode === "resume" ? durationMinutes : prev.mode === "explore" ? Math.max(15, durationMinutes ?? 15) : durationMinutes,
               resumeFromRunId: mode === "resume" ? prev.runId : undefined,
               buildVersion: mode === "resume" ? snap?.buildVersion : undefined,
-            }, mode === "resume" ? { testPlan: snap?.testPlan } : {});
+            }, mode === "resume" ? { testPlan: snap?.testPlan } : { guidedStart: true });
             recordRunLineage(service.dataDir, started.run.runId, prev.runId, mode);
             sendJson(res, 201, {
               run: started.run,
