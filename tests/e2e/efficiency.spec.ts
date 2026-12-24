@@ -153,6 +153,73 @@ async function runScenario(
 }
 
 describe("guarded action batching, bounded context and cost caps", () => {
+  it("continues local QA past 15 decisions and through repeated unchanged frames", async () => {
+    const dir = tempDir("gqa-local-qa-");
+    cleanups.push(() => removeDir(dir));
+    const site = writeSite(dir);
+    // The first 20 legitimate clicks do not advance this fixture. The old
+    // stuck ladder terminated well before the model could try the valid path.
+    const mock = await startDecisionMock((count) => {
+      if (count <= 20) return { plan: [{ action: TAP_B }], confidence: 0.9 };
+      if (count === 21) return {
+        plan: [
+          { action: TAP_A, postcondition: { type: "textVisible", text: "Mid" } },
+          { action: TAP_B },
+        ],
+        confidence: 0.9,
+      };
+      return { plan: [], done: true, confidence: 0.9 };
+    });
+    cleanups.push(() => mock.close());
+    const service = new PlaytestService({ dataDir: dir });
+    cleanups.push(() => service.close());
+    service.registerProject(writeManifest(dir, site, mock.url, {
+      scenario: { preset: "local-qa", allowReload: false },
+    }));
+    const run = await runScenario(dir, path.join(dir, "manifest.yaml"), service);
+    expect(run.state).toBe("completed");
+    expect(run.stopReason).toBe("goal_completed");
+    expect(run.goalVerification).toBe("verified_pass");
+    expect(run.modelCallsCount).toBe(22);
+    expect(run.actionsCount).toBe(22);
+    expect(mock.state.requests).toBe(22);
+    expect(mock.state.bodies.some((body) => JSON.stringify(body.messages).includes("RECOVERY: Still stalled"))).toBe(true);
+    expect(mock.state.bodies.some((body) => JSON.stringify(body.messages).includes("data:image/png;base64,"))).toBe(true);
+    const findings = service.listFindings(run.runId, { limit: 50 }).findings;
+    expect(findings).toContainEqual(expect.objectContaining({
+      class: "hypothesis", title: "Stuck state detected during exploration",
+    }));
+  }, 60000);
+
+  it.each([true, false])("plays the admitted final guarded plan without exceeding explicit request limits (goal reached=%s)", async (reachGoal) => {
+    const dir = tempDir("gqa-final-decision-");
+    cleanups.push(() => removeDir(dir));
+    const site = writeSite(dir);
+    const mock = await startDecisionMock(() => ({
+      plan: [
+        { action: TAP_A, postcondition: { type: "textVisible", text: "Mid" } },
+        ...(reachGoal ? [{ action: TAP_B, postcondition: { type: "textVisible", text: "Done" } }] : []),
+      ],
+      confidence: 0.9,
+    }));
+    cleanups.push(() => mock.close());
+    const service = new PlaytestService({ dataDir: dir });
+    cleanups.push(() => service.close());
+    service.registerProject(writeManifest(dir, site, mock.url, {
+      preset: { maxModelCalls: 1, maxModelAttempts: 1 },
+    }));
+    const run = await runScenario(dir, path.join(dir, "manifest.yaml"), service);
+    expect(run.stopReason).toBe("budget_limit");
+    expect(run.goalVerification).toBe(reachGoal ? "verified_pass" : "verified_fail");
+    expect(run.verdict).toBe("partial");
+    const actions = service.getTimeline(run.runId).filter(e => e.type === "action.result");
+    expect(actions.map(e => e.postcondition?.ok)).toEqual(reachGoal ? [true, true] : [true]);
+    expect(run.actionsCount).toBe(reachGoal ? 2 : 1);
+    expect(service.listFindings(run.runId, { limit: 50 }).findings.some(f => f.class === "confirmed")).toBe(false);
+    expect(run.modelCallsCount).toBe(1);
+    expect(mock.state.requests).toBe(1);
+  }, 60000);
+
   it("executes a guarded 2-action sequence with per-action verification and no extra retries", async () => {
     const dir = tempDir("gqa-eff-guard-");
     cleanups.push(() => removeDir(dir));
