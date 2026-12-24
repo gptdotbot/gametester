@@ -32,7 +32,7 @@ describe("short soak", () => {
   it("runs repeated fixture playtests within memory and disk bounds", async () => {
     const result = await runSoak([
       "--duration-ms",
-      "2500",
+      "45000",
       "--max-runs",
       "3",
       "--scenario",
@@ -50,7 +50,7 @@ describe("short soak", () => {
       maxRssMb: number;
       maxArtifactBytesPerRun: number;
     };
-    expect(summary.runs).toBeGreaterThanOrEqual(2);
+    expect(summary.runs).toBe(3);
     expect(summary.failures).toBe(0);
     expect(summary.allTerminal).toBe(true);
     expect(summary.rssWithinLimit).toBe(true);
