@@ -351,7 +351,7 @@ export function saveAgentConfig(file: string, dataDir: string, body: unknown): A
     // Do not leave the flattened API model active after clearing its role.
     // The provider connections and their separately stored keys stay intact.
     config = {
-      ...config, provider: "fake", baseUrl: "", model: "", activeConnectionId: null,
+      ...config, provider: "fake", baseUrl: "", model: "",
       secretRef: undefined, allowExternalModel: false, analysisEngine: "api",
       thinkingLevel: "default", contextSize: null, inputPrice: null, outputPrice: null, cacheReadPrice: null,
     };
