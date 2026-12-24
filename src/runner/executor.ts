@@ -584,6 +584,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
     resolved: boolean;
     failureCount: number;
     pcType: Postcondition["type"];
+    advisory?: boolean;
   }> = [];
   const seenVisualIssues = new Set<string>();
   const seenTelemetryFindings = new Set<string>();
@@ -666,6 +667,8 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
   let terminalTransitionDetail: string | null = null;
   let replayDivergence: string | null = null;
   let replayTimingEnabled = false;
+  const learningClock = preset.pauseGameClockDuringDecision === true && scenario.mode === "explore";
+  let gameClockPausedMs = 0;
   let replaySegmentElapsedMs = 0;
   let replaySegmentBaseClockMs = 0;
   let targetUnreachable: string | null = null;
@@ -1103,7 +1106,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       headless: input.headless ?? true,
       allowReload,
       storageStatePath: resumeStoragePath,
-      replayVirtualClock: replayTimingEnabled,
+      replayVirtualClock: replayTimingEnabled || learningClock,
       replayStartTimeMs: snapshot.routeSessionClocks?.find((clock) => clock.stepIndex === 0)?.timeMs,
     });
 
@@ -1127,6 +1130,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       targetId: target.id,
       scenarioId: scenario.id,
       presetId: preset.id,
+      clockMode: learningClock ? "learning-paused" : "real-time",
     });
 
     currentObs = await driver.observe(undefined, abortController.signal);
@@ -1206,7 +1210,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         maxActions: preset.maxActions,
         observationMode: scenario.observationMode,
         currentFrameDataUrl: driver.getLatestFrameDataUrl?.() ?? null,
-        fullFrameDataUrl: driver.getLatestFullFrameDataUrl?.() ?? null,
+        recoveryFrameDataUrl: () => driver?.getLatestRecoveryFrameDataUrl() ?? null,
         modelBudget: {
           consumeAttempt: (maximumCost) => {
             if (!durableCost) return budget.tryConsumeModelAttempt(maximumCost);
@@ -1237,8 +1241,27 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       const decideStarted = performance.now();
       const budgetBeforeDecide = budget.counts;
       let decision: PolicyDecision;
+      const pausedBefore = gameClockPausedMs;
       try {
-        decision = await policy.decide(ctx, abortController.signal);
+        if (learningClock) {
+          // Browser timers only, never game APIs. The host's wall deadline,
+          // provider timeouts, retries and cancellation remain real time.
+          await driver.pauseReplayClock(AbortSignal.any([abortController.signal, AbortSignal.timeout(5000)]));
+          const pauseStarted = performance.now();
+          try {
+            decision = await policy.decide(ctx, abortController.signal);
+          } finally {
+            // Even model failure or cancellation must release the mock clock.
+            // If resume fails, do not dispatch any more inputs.
+            try {
+              await driver.resumeReplayClock(AbortSignal.timeout(5000));
+            } finally {
+              gameClockPausedMs += Math.max(0, performance.now() - pauseStarted);
+            }
+          }
+        } else {
+          decision = await policy.decide(ctx, abortController.signal);
+        }
       } catch (err) {
         if (isAbortError(err) || abortController.signal.aborted) {
           markAborted();
@@ -1321,6 +1344,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
           ...(u?.completionTokens !== undefined ? { completionTokens: u.completionTokens } : {}),
           ...(u?.inputBytes !== undefined ? { inputBytes: u.inputBytes } : {}),
           costKind: modelTokens.costKind,
+          ...(learningClock ? { gameClockPausedMs: Math.round(gameClockPausedMs - pausedBefore) } : {}),
         });
       }
       ingestProposedFindings(decision.findings, currentObs);
@@ -1407,6 +1431,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
           input: planned.spec,
           policySource: policy.name,
           description: planned.description,
+          ...(learningClock ? { gameClockPausedMs: Math.round(gameClockPausedMs) } : {}),
         });
 
         let dispatched = false;
@@ -1476,7 +1501,11 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
               const pc = planned.postcondition;
               pcResult = await driver.checkPostcondition(pc, beforeObs, afterObs, abortController.signal);
               postconditionChecks++;
-              const sig = postconditionSignature(pc);
+              // A model-generated guard is a proposed transition, not an
+              // independent product assertion. Keep it separate even when
+              // its signature matches the scenario's terminal verifier.
+              const advisory = isExplorePolicy;
+              const sig = (advisory ? "exploration-guard:" : "") + postconditionSignature(pc);
               if (pcResult.ok) {
                 for (const pf of pendingFailures) {
                   if (pf.signature === sig) pf.resolved = true;
@@ -1499,6 +1528,14 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
                     planned.spec,
                     [beforeObs.observationId, criticalObs.observationId],
                   );
+                  if (advisory) {
+                    finding.class = "hypothesis";
+                    finding.severity = "P3";
+                    finding.confidence = "low";
+                    finding.category = "hypothesis";
+                    finding.title = `Exploration guard not satisfied: ${finding.title}`;
+                    finding.validationNote = "Model-proposed action expectation; the game may correctly reject an invalid move. Not a confirmed defect.";
+                  }
                   findings.push(finding);
                   pendingFailures.push({
                     finding,
@@ -1506,6 +1543,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
                     resolved: false,
                     failureCount: 1,
                     pcType: pc.type,
+                    advisory,
                   });
                 }
               }
@@ -1535,6 +1573,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
           observationAfter: afterObs?.observationId ?? null,
           postcondition: pcResult ? { ok: pcResult.ok, detail: pcResult.detail } : null,
           error: actionError,
+          ...(learningClock ? { gameClockPausedMs: Math.round(gameClockPausedMs) } : {}),
         });
 
         if (dispatched && afterObs) {
@@ -1655,7 +1694,8 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
               const viewportChanged =
                 beforeObs.viewportCss.width !== afterObs.viewportCss.width ||
                 beforeObs.viewportCss.height !== afterObs.viewportCss.height;
-              const guardOk = planned.postcondition !== undefined && pcResult?.ok === true;
+              const guardOk = planned.postcondition !== undefined && pcResult?.ok === true &&
+                (planned.postcondition.type !== "pixelChanged" || planned.postcondition.minRatio > 0);
               canContinueGuarded = guardOk && !urlChanged && !titleChanged && !viewportChanged;
               if (!canContinueGuarded) break;
             } else if (screenChanged || hashedChange) {
@@ -1959,7 +1999,13 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
 
     // Resolve transient vs persistent postcondition failures.
     for (const pf of pendingFailures) {
-      if (pf.resolved) {
+      if (pf.advisory) {
+        pf.finding.class = "hypothesis";
+        pf.finding.severity = "P3";
+        pf.finding.confidence = "low";
+        pf.finding.category = "hypothesis";
+        pf.finding.validationNote = `Model-proposed action guard missed ${pf.failureCount} time(s). Invalid moves, uncertainty or unrelated animation are possible; this does not establish a product defect. See action.result events and evidence for the actual checks.`;
+      } else if (pf.resolved) {
         pf.finding.class = "observed_once";
         pf.finding.confidence = "medium";
         pf.finding.validationNote =
@@ -2040,6 +2086,10 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       verdict = hasConfirmed ? "failed" : "partial";
       finalStopReason = snap.budgetStop() ?? "budget_limit";
     }
+
+    // Learning demonstrates mechanics, not real-time release readiness.
+    // Keep the independently verified goal but never publish a clean QA pass.
+    if (learningClock && verdict === "passed") verdict = "partial";
 
     const finishedAt = new Date().toISOString();
     const elapsedWallMs = budget.elapsedWallMs();
@@ -2167,6 +2217,8 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
     const currentRun = store.requireRun(runId);
     const metrics: ReportMetrics = {
       elapsedWallMs,
+      clockMode: learningClock ? "learning-paused" : "real-time",
+      ...(learningClock ? { gameClockPausedMs: Math.round(gameClockPausedMs) } : {}),
       actionsCount: counts.actionsCount,
       modelCallsCount: counts.modelCallsCount,
       decisionCount: counts.decisionCount,
@@ -2337,7 +2389,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
             : verdict === "failed"
               ? "failed"
               : "partial";
-      store.upsertCoverageRecord({
+      if (!learningClock) store.upsertCoverageRecord({
         projectId: snapshot.projectId,
         buildDigest: snapshot.buildDigest ?? "url",
         scenarioId: snapshot.scenario.id,
