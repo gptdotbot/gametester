@@ -230,6 +230,8 @@ export const JS_PAPER_PLANNER = String.raw`
     if (plan.profiles.length > 4) return 'paper.tooManyDevices';
     if (matchingBuilds(state.project, s).length && !byId('build-select').value) return 'paper.buildMissing';
     if (!preset || (s.mode === 'explore' && preset.maxModelCalls < 1)) return 'err.code.invalid_input';
+    if (preset.pauseGameClockDuringDecision &&
+        (s.mode !== 'explore' || (state.project.targets || []).some(function (target) { return target.id === s.targetId && target.type === 'https-url'; }))) return 'paper.learningLocalOnly';
     return null;
   }
   function renderPlannerSummary() {
@@ -249,6 +251,7 @@ export const JS_PAPER_PLANNER = String.raw`
       ['paper.modelLimit', deterministic ? '0' : preset && s ? t('paper.perProfile', { value: '≤ ' + preset.maxModelCalls }) : '—'],
       ['paper.aiCost', deterministic ? '$0' : preset && preset.maxCostUsd !== undefined ? t('paper.capOnly', { value: '$' + preset.maxCostUsd }) : t('paper.unknown')],
       ['paper.estimatedDuration', t('paper.unmeasured')],
+      ['paper.clockMode', preset ? t(preset.pauseGameClockDuringDecision ? 'paper.clockLearning' : 'paper.clockRealtime') : '—'],
       ['paper.timeLimit', preset ? t('paper.perProfile', { value: fmtMs(preset.maxWallMs) }) : '—'],
       ['paper.evidenceLimit', preset ? t('paper.perProfile', { value: fmtBytes(preset.maxArtifactBytes) }) : '—']
     ];

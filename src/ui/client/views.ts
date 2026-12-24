@@ -779,6 +779,7 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
       pills.textContent = '';
       pills.appendChild(el('span', 'pill st-' + run.state, t('run.lifecycle') + ': ' + run.state));
       pills.appendChild(el('span', 'pill vd-' + (run.verdict || 'none'), t('run.verdict') + ': ' + (run.verdict || '—')));
+      if (data.clockMode === 'learning-paused') pills.appendChild(el('span', 'pill', t('paper.clockLearning')));
       if (run.stopReason) pills.appendChild(el('span', 'pill', t('run.stopReason') + ': ' + run.stopReason));
       if (run.goalVerification) pills.appendChild(el('span', 'pill', t('run.goalVerification') + ': ' + run.goalVerification));
       if (run.errorMessage) pills.appendChild(el('span', 'pill st-failed', t('run.error') + ': ' + run.errorMessage));
