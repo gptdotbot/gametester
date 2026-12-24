@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { isTerminalState } from "../../src/contracts/run.js";
 import { PlaytestService } from "../../src/runner/service.js";
 import {
   SAMPLE_MANIFEST,
@@ -67,9 +68,10 @@ describe("durable worker", () => {
     const dir = tempDir("gqa-sigkill-");
     dirs.push(dir);
     const service = new PlaytestService({ dataDir: dir });
+    let workerChild: ReturnType<typeof spawnCli> | undefined;
     try {
       service.registerProject(SAMPLE_MANIFEST);
-      const workerChild = spawnCli([
+      workerChild = spawnCli([
         "--data-dir",
         dir,
         "worker",
@@ -89,10 +91,12 @@ describe("durable worker", () => {
       const runId = started.run.runId;
       const timelineRaw = path.join(dir, "runs", runId, "timeline.jsonl");
       await waitForCondition(
-        () =>
-          service.getRun(runId).state === "running" &&
-          fs.existsSync(timelineRaw) &&
-          fs.readFileSync(timelineRaw, "utf-8").includes('"type":"action.intent"'),
+        () => {
+          const run = service.getRun(runId);
+          if (isTerminalState(run.state)) throw new Error(`Run stopped before the in-flight checkpoint: ${run.stopReason}: ${run.errorMessage ?? ""}`);
+          return run.state === "running" && fs.existsSync(timelineRaw) &&
+            fs.readFileSync(timelineRaw, "utf-8").includes('"type":"action.intent"');
+        },
         20000,
         "run in flight",
       );
@@ -116,6 +120,10 @@ describe("durable worker", () => {
       expect(fs.existsSync(reportPath)).toBe(true);
       expect(fs.readFileSync(reportPath, "utf-8")).toContain("worker_lost");
     } finally {
+      if (workerChild && workerChild.child.exitCode === null && workerChild.child.signalCode === null) {
+        workerChild.child.kill("SIGKILL");
+        await workerChild.exited;
+      }
       service.close();
     }
   }, 60000);
