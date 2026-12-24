@@ -94,7 +94,7 @@ export class TimelineRecorder {
         const newId = queue && queue.length > 0 ? queue.shift()! : allocActionId();
         if (queue) actionQueues.set(key, queue);
         raw["actionId"] = newId;
-        for (const field of ["observationBefore", "observationAfter"] as const) {
+        for (const field of ["observationBefore", "observationAfter", "guardObservationId"] as const) {
           const obsRef = raw[field];
           if (typeof obsRef === "string") {
             const mapped = observationMap.get(`${sourceRun}:${obsRef}`);
