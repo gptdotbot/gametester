@@ -81,6 +81,8 @@ export interface RunSnapshot {
   /** Project build version captured at start_run, when the project has recorded builds. */
   buildVersion?: number;
   buildLabel?: string;
+  /** Name and version of the saved test plan that queued this run, when applicable. */
+  testPlan?: { name: string; version: number };
   /** Previous runId whose local browser storageState should be restored when resuming. */
   resumeFromRunId?: string;
   /**
