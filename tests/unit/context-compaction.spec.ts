@@ -165,9 +165,12 @@ describe("compact bounded exploration context", () => {
       ],
     }]);
     const guardedPolicy = new ExplorePolicy({ provider: guarded });
-    const d2 = await guardedPolicy.decide(policyContext());
+    const d2 = await guardedPolicy.decide(policyContext({ observationMode: "assisted-readonly" }));
     expect(d2.plan).toHaveLength(2);
     expect(d2.plan[0]!.postcondition).toEqual({ type: "probe", path: "screen", op: "eq", value: "level1" });
+    const blackBox = await new ExplorePolicy({ provider: guarded }).decide(policyContext());
+    expect(blackBox.plan).toHaveLength(1);
+    expect(blackBox.plan[0]!.postcondition).toBeUndefined();
 
     const partialGuard = new CapturingProvider([{
       plan: [
