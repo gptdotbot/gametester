@@ -1,0 +1,159 @@
+import fs from "node:fs";
+import path from "node:path";
+import { chromium, type Page } from "playwright";
+import { expect, it } from "vitest";
+import { PlaytestService } from "../../src/runner/service.js";
+import { startUiServer } from "../../src/ui/server.js";
+import { removeDir, startTestWorker, tempDir, waitForTerminal } from "../helpers.js";
+
+function fixture(root: string) {
+  const v1 = path.join(root, "build-one"), v2 = path.join(root, "build-two");
+  const html = (version: string) => '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>Gate Workshop</title><style>body{background:#163b2b;color:white;font:24px system-ui;margin:0}button{position:fixed;inset:30%;' +
+    'background:#f7b84e;color:#182e23;border:0;border-radius:16px;font:inherit}</style>' +
+    '<button onclick="this.textContent=\'Build ' + version + ' verified\'">Start build ' + version + '</button></html>';
+  for (const [dir, version] of [[v1,"One"], [v2,"Two"]] as const) {
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "index.html"), html(version));
+  }
+  const manifest = path.join(root, "workshop.json");
+  fs.writeFileSync(manifest, JSON.stringify({
+    version: 1, projectId: "gate-workshop", name: "Gate Workshop",
+    targets: [{ id: "game", type: "static-dir", dir: v1, entry: "index.html" }],
+    scenarios: [
+      { id: "Quick readiness", targetId: "game", mode: "smoke", profile: "desktop", preset: "default" },
+      { id: "release-regression", targetId: "game", mode: "replay", profile: "desktop", preset: "default",
+        steps: [{ action: { kind: "tap", at: { x: 0.5, y: 0.5 } }, screenshot: true }],
+        terminalPostcondition: { type: "textVisible", text: "Build One verified" } },
+    ].map(s => ({ ...s, id: s.id.toLowerCase().replaceAll(" ", "-") })),
+  }));
+  return { manifest, v1, v2 };
+}
+
+async function visible(page: Page, selector: string) {
+  await page.locator(selector).first().waitFor({ state: "visible", timeout: 15000 });
+}
+
+async function checkLayout(page: Page, name: string) {
+  const view = await page.evaluate(() => ({
+    width: document.documentElement.clientWidth, content: document.documentElement.scrollWidth,
+    theme: document.documentElement.dataset.theme, lang: document.documentElement.lang,
+  }));
+  expect(view.content, name + " must fit without page-wide horizontal scroll").toBeLessThanOrEqual(view.width);
+}
+
+it("uses the real Paper planner, versioned builds, saved plans, queued batches, cancellation and evidence", async () => {
+  const dir = tempDir("gqa-paper-ui-");
+  const source = fixture(dir);
+  const service = new PlaytestService({ dataDir: path.join(dir, "data") });
+  service.registerProject(source.manifest);
+  service.recordInitialBuild("gate-workshop", source.v1, "index.html");
+  service.addProjectBuild("gate-workshop", source.v2, { label: "Second build" });
+  const server = await startUiServer({ service, port: 0 });
+  const browser = await chromium.launch({ headless: true, chromiumSandbox: process.env.GAMEPLAY_QA_CHROMIUM_NO_SANDBOX !== "1" });
+  let worker: ReturnType<typeof startTestWorker> | undefined;
+  const output = process.env.GQA_PAPER_SCREENSHOTS;
+  const snap = async (page: Page, name: string) => {
+    if (!output) return;
+    fs.mkdirSync(output, { recursive: true });
+    await page.screenshot({ path: path.join(output, name + ".png"), fullPage: true, animations: "disabled" });
+  };
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, acceptDownloads: true });
+    const errors: string[] = [];
+    page.on("pageerror", err => errors.push(err.message));
+    page.on("dialog", dialog => { void dialog.accept(); });
+    await page.goto(server.url + "/#new");
+    await visible(page, "#mode-cards");
+    await page.locator("#mode-cards input[value=replay]").waitFor();
+    await page.locator("#mode-cards input[value=replay]").focus();
+    await page.keyboard.press("Space");
+    await page.locator("#profile-cards input[value=mobile-portrait]").check();
+    await page.locator("#build-select").selectOption("1");
+    expect(await page.locator("#summary-count").textContent()).toBe("2");
+    expect(await page.locator("#summary-sharing").textContent()).toMatch(/does not send|veri gönderilmez/i);
+    await page.locator("#save-plan").click();
+    await page.locator("#paper-dialog input").fill("Release regression");
+    await page.locator("#paper-dialog form button").click();
+    await page.locator("#paper-dialog").waitFor({ state: "hidden" });
+    expect(service.listTestPlans("gate-workshop")[0]?.config).toMatchObject({ buildVersion: 1, scenarioId: "release-regression", profileIds: ["desktop", "mobile-portrait"] });
+    await page.locator("#plans-open").click();
+    await page.locator(".saved-plan-row button").click();
+    await page.locator("#paper-dialog").waitFor({ state: "hidden" });
+    await page.locator("#language").selectOption("tr");
+    await page.waitForFunction(() => document.documentElement.lang === "tr");
+    await checkLayout(page, "desktop planner");
+    const startRect = await page.locator("#start").boundingBox();
+    expect(startRect!.y + startRect!.height).toBeLessThan(960);
+    await snap(page, "paper-planner-desktop");
+    await page.locator("#start").click();
+    await page.waitForURL(url => url.hash.startsWith("#batch/"));
+    await visible(page, "#desk-active .desk-device-row");
+    const id = decodeURIComponent(new URL(page.url()).hash.split("/")[1]!);
+    const batch = service.getBatchSummary(id);
+    expect(batch.queued).toBe(2);
+    for (const run of batch.runs) {
+      expect(service.store.getRunSnapshot(run.runId)).toMatchObject({
+        buildVersion: 1, testPlan: { name: "Release regression", version: 1 },
+      });
+    }
+    expect((await page.request.get(server.url + "/api/batches/" + id + "/archive")).status()).toBe(409);
+    await page.locator("#desk-active .btn-danger").click();
+    await expect.poll(() => service.getBatchSummary(id).cancelled).toBe(2);
+    await page.locator("#desk-result button").filter({ hasText: "Başarısız testleri tekrar çalıştır" }).click();
+    await page.waitForURL(url => url.hash.startsWith("#batch/") && !url.hash.endsWith(id));
+    const rerunId = decodeURIComponent(new URL(page.url()).hash.split("/")[1]!);
+    worker = startTestWorker(service.dataDir, { concurrency: 2 });
+    const runs = await Promise.all(service.getBatchSummary(rerunId).runs.map(run => waitForTerminal(service, run.runId, 35000)));
+    expect(runs.map(run => [run.profileId, run.verdict, run.goalVerification, run.modelCallsCount])).toEqual([
+      ["desktop", "passed", "verified_pass", 0], ["mobile-portrait", "passed", "verified_pass", 0],
+    ]);
+    await visible(page, "#desk-result a[download]");
+    const archive = await page.request.get(server.url + "/api/batches/" + rerunId + "/archive");
+    expect(archive.ok()).toBe(true);
+    const zip = await archive.body();
+    expect(zip.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+    expect(zip.includes(Buffer.from("batch-report.md"))).toBe(true);
+    expect(zip.includes(Buffer.from("runs/" + runs[0]!.runId + ".zip"))).toBe(true);
+    const markdown = await page.request.get(server.url + "/api/batches/" + rerunId + "/report").then(r => r.json());
+    expect(markdown.markdown).toContain(runs[1]!.runId);
+    await checkLayout(page, "desktop release desk");
+    await snap(page, "paper-desk-desktop");
+    const batchUrl = page.url();
+    for (const [width, height] of [[1280, 800], [768, 1024], [390, 844], [320, 568]] as const) {
+      await page.setViewportSize({ width, height });
+      for (const lang of ["tr", "en"] as const) {
+        await page.locator("#language").selectOption(lang);
+        await page.waitForFunction(value => document.documentElement.lang === value, lang);
+        await checkLayout(page, "release " + width + "/" + lang);
+        if (width === 390 && lang === "tr") await snap(page, "paper-desk-mobile");
+        await page.goto(server.url + "/#new");
+        await visible(page, "#mode-cards .mode-card");
+        await checkLayout(page, "planner " + width + "/" + lang);
+        if (width === 390 && lang === "tr") {
+          await page.locator("#mode-cards input[value=replay]").check();
+          await snap(page, "paper-planner-mobile");
+          await page.locator("#nav-toggle").click();
+          expect(await page.locator("#nav-toggle").getAttribute("aria-expanded")).toBe("true");
+        }
+        await page.goto(batchUrl);
+        await visible(page, "#desk-recent .desk-table");
+      }
+    }
+    for (const theme of ["graphite", "terminal", "paper"] as const) {
+      await page.locator("#theme").selectOption(theme);
+      await page.waitForFunction(value => document.documentElement.dataset.theme === value, theme);
+      await checkLayout(page, "alternate theme " + theme);
+    }
+    await page.locator("#desk-active .primary").click();
+    await page.waitForURL(url => url.hash.startsWith("#run/"));
+    await visible(page, "#detail .tabs");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    await worker?.stop();
+    await server.close();
+    service.close();
+    removeDir(dir);
+  }
+}, 120000);
