@@ -248,7 +248,8 @@ describe("GT-05 observation modes and findings", () => {
     await policy.decide(ctx);
     expect(provider.inputs[1]!.screenshotDataUrl).toBeNull();
 
-    // Older JPEG evidence and full-resolution PNG stay byte-identical.
+    // Older JPEG is unchanged. A lossless PNG on disk stays untouched,
+    // while the model receives an actual JPEG derived from it.
     const full = makePng(80, 80, (x, y) => [x, y, 90]);
     const legacy = encodeThumbnail(PNG.sync.read(full)).buffer;
     const jpegPath = "artifacts/legacy_thumb.jpg";
@@ -260,7 +261,10 @@ describe("GT-05 observation modes and findings", () => {
     await legacyPolicy.decide(context({ runDir: dir, observation: observation({ screenshotRelPath: jpegPath }) }));
     await legacyPolicy.decide(context({ runDir: dir, observation: observation({ screenshotRelPath: jpegPath, fullPngRelPath: pngPath }) }));
     expect(legacyProvider.inputs[0]!.screenshotDataUrl).toBe("data:image/jpeg;base64," + legacy.toString("base64"));
-    expect(legacyProvider.inputs[1]!.screenshotDataUrl).toBe("data:image/png;base64," + full.toString("base64"));
+    const fallback = legacyProvider.inputs[1]!.screenshotDataUrl!;
+    expect(fallback).toMatch(/^data:image\/jpeg;base64,/);
+    expect(Buffer.from(fallback.split(",")[1]!, "base64").subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+    expect(fs.readFileSync(path.join(dir, pngPath))).toEqual(full);
   });
 
   it("emits an environment_limited finding when visual input is unavailable", async () => {
