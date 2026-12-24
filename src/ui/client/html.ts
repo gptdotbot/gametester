@@ -1,5 +1,5 @@
 export const UI_HTML = `<!doctype html>
-<html lang="en" data-theme="graphite" data-density="normal">
+<html lang="en" data-theme="paper" data-density="normal">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -29,7 +29,7 @@ export const UI_HTML = `<!doctype html>
 <a href="#settings" data-view="settings"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.5 4.5l1.5 1.5M14 14l1.5 1.5M15.5 4.5L14 6M6 14l-1.5 1.5"/></svg><span data-i18n="nav.settings">Settings</span></a>
 </div>
 </nav>
-<a class="primary rail-cta" href="#new" data-i18n="nav.new">New Playtest</a>
+<div class="rail-foot"><p class="workspace-state"><span data-i18n="paper.workspace">Local workspace</span><small data-i18n="paper.chromium">Chromium · browser emulation</small></p><a class="primary rail-cta" href="#new"><span aria-hidden="true">＋</span><span data-i18n="paper.new">New test</span></a></div>
 </aside>
 <div class="shell">
 <header class="topbar">
@@ -43,13 +43,25 @@ export const UI_HTML = `<!doctype html>
 </div>
 </header>
 <main id="main">
-<section id="dashboard" class="view">
-<div class="page-head"><div><h1 data-i18n="ov.title">Overview</h1><p class="sub" data-i18n="ov.sub">Active runs and recent playtests.</p></div><a class="primary" href="#new" data-i18n="nav.new">New Playtest</a></div>
-<div class="active-slot js-active-slot"></div>
-<div class="panel">
-<div class="panel-head"><h2 data-i18n="recent.title">Recent runs</h2><span class="count mono js-run-count">0</span></div>
-<div class="toolbar"><input class="js-search" type="search" placeholder="Search runs…" data-i18n-placeholder="search.placeholder" aria-label="Search runs"><select class="js-filter" aria-label="Filter runs by status"><option value="" data-i18n="filter.all">All statuses</option></select></div>
-<div class="js-runs run-table"><p class="empty" data-i18n="runs.loading">Loading runs…</p></div>
+<section id="dashboard" class="view paper-page">
+<div class="page-head">
+  <div><p class="eyebrow" data-i18n="paper.release">Release desk</p><div class="desk-title"><h1 id="desk-title" data-i18n="nav.overview">Overview</h1><span id="desk-version" class="paper-tag success" hidden></span></div><p class="sub" data-i18n="paper.releaseSub">Build readiness, device coverage and what needs your attention.</p></div>
+  <div class="paper-actions"><button id="desk-change" type="button" data-i18n="paper.changeGame">Change game</button><a class="primary" href="#new"><span aria-hidden="true">＋</span><span data-i18n="paper.new">New test</span></a></div>
+</div>
+<p id="desk-msg" class="hint" role="status" hidden></p>
+<div id="desk-empty" class="panel empty-panel" hidden></div>
+<div id="desk-content" hidden>
+  <div id="desk-metrics" class="desk-metrics"></div>
+  <div class="paper-grid">
+    <div class="paper-stack">
+      <section id="desk-active" class="panel paper-panel" aria-labelledby="desk-active-title"></section>
+      <section id="desk-recent" class="panel paper-panel" aria-labelledby="desk-recent-title"></section>
+    </div>
+    <aside class="paper-stack">
+      <section id="desk-review" class="panel paper-panel" aria-labelledby="desk-review-title"></section>
+      <section id="desk-result" class="panel paper-panel" aria-labelledby="desk-result-title"></section>
+    </aside>
+  </div>
 </div>
 </section>
 <section id="runs" class="view" hidden>
@@ -94,35 +106,48 @@ export const UI_HTML = `<!doctype html>
 <div class="footer"><span id="add-msg" role="status"></span><button type="button" id="close-add" data-i18n="pr.clear">Clear form</button><button class="primary" data-i18n="pr.add">Add game</button></div>
 </form>
 </section>
-<section id="new" class="view" hidden>
-<div class="page-head"><div><h1 data-i18n="nw.title">New Playtest</h1><p class="sub" data-i18n="nw.sub">Select a game, set a goal, and start a run.</p></div></div>
+<section id="new" class="view paper-page" hidden>
+<div class="page-head"><div><p class="eyebrow" data-i18n="paper.planner">Test planner</p><h1 data-i18n="paper.new">New test</h1><p class="sub" data-i18n="paper.newSub">Choose what to verify, then review the devices and budget.</p></div>
+<button id="plans-open" type="button" data-i18n="paper.savedPlans" disabled>Saved plans</button></div>
 <p id="project-error" class="err" role="alert" hidden></p>
 <div id="no-projects" class="panel empty-panel" hidden>
 <div class="panel-body"><h2 data-i18n="nw.noProjects">No games yet</h2><p class="sub" data-i18n="nw.noProjectsSub">Register a game to analyze it and start a playtest.</p><a class="primary" href="#projects" data-i18n="nw.addFirst">Add your first game</a></div>
 </div>
-<div class="playtest-layout" id="playtest-layout" hidden>
-<form id="run-form">
-<div class="panel">
-<div class="panel-body">
-<small id="queue-warning" class="warn-note" hidden data-i18n="nw.queueWarning">The worker is offline. Playtests will stay queued until it starts.</small>
-<div class="field-head"><label for="project" data-i18n="nw.project">Project</label><a id="open-add" href="#projects" data-i18n="nw.manage">Manage projects</a></div>
-<select id="project" required></select>
-<small class="hint" data-i18n="nw.workflow">Analyze Game with AI only inspects the game and suggests 3 ideas. Start Playtest uses your QA Template and Goal to launch a real test in Runs.</small>
-</div></div>
-<section class="panel"><div class="panel-body">
-<h2 data-i18n="nw.analysisStep">1. Optional: AI Game Analysis</h2>
-<div class="analysis-actions"><button id="analyze" type="button" disabled data-i18n="nw.analyze">Analyze Game with AI</button><button id="analyze-refresh" type="button" disabled data-i18n="nw.refresh">Analyze again (ignore cache)</button></div>
-<div id="analysis" aria-live="polite"></div>
-</div></section>
-<section class="panel"><div class="panel-body">
-<h2 data-i18n="nw.playtestStep">2. Start Playtest</h2>
+<div id="playtest-layout" hidden>
+<ol class="planner-steps" aria-label="Test setup steps" data-i18n-aria="paper.steps"><li><span id="step-build" class="step-mark" aria-hidden="true">1</span><span data-i18n="paper.gameBuild">Game &amp; build</span></li><li aria-current="step"><span class="step-mark" aria-hidden="true">2</span><span data-i18n="paper.scope">Test scope</span></li><li><span class="step-mark" aria-hidden="true">3</span><span data-i18n="paper.startStep">Start</span></li></ol>
+<div class="paper-grid">
+<form id="run-form" class="paper-stack">
+<div class="panel build-card">
+<div class="build-game"><div class="build-thumb" id="build-thumb" aria-hidden="true"></div><div><div class="build-name"><strong id="build-name">—</strong><span id="build-source" class="paper-tag"></span></div><small id="build-meta"></small></div></div>
+<label for="build-select"><span data-i18n="paper.build">Selected build</span><select id="build-select"></select></label>
+<button id="open-add" type="button" data-i18n="paper.change">Change</button>
+<select id="project" hidden></select>
+</div>
+<section class="panel paper-panel" aria-labelledby="mode-title">
+<div class="panel-head"><h2 id="mode-title"><span class="step-number" aria-hidden="true">01</span><span data-i18n="paper.modeTitle">How should we test?</span></h2><button id="compare-modes" class="text-action" type="button" data-i18n="paper.modeCompare">Compare modes</button></div>
+<div id="mode-panel" class="panel-body">
+<div id="mode-cards" class="mode-grid" role="radiogroup" aria-labelledby="mode-title"></div>
+<p id="mode-msg" class="hint"></p>
+<select id="mode" hidden></select>
+</div>
+</section>
+<section class="panel paper-panel" aria-labelledby="scope-title">
+<div class="panel-head"><h2 id="scope-title"><span class="step-number" aria-hidden="true">02</span><span data-i18n="paper.scopeTitle">Scope and devices</span></h2><span id="scope-tag" class="paper-tag success"></span></div>
+<div class="panel-body scope-body">
+<div class="scope-bar"><span data-i18n="paper.scenarioScope">Scenario scope</span><span id="scope-count" class="muted"></span></div>
+<div id="scenario-chip" class="chip-row"></div>
+<label id="scenario-picker" for="scenario" hidden><span data-i18n="nw.scenario">Scenario</span><select id="scenario"></select></label>
+<div role="group" id="profile-cards" class="profile-grid" aria-label="Browser profiles" data-i18n-aria="paper.browserProfiles"></div>
+<details id="extra-profiles" class="extra-profiles" hidden><summary data-i18n="paper.moreProfiles">More browser profiles</summary><div id="extra-profile-cards" class="profile-grid"></div></details>
+<small id="scope-error" class="err" role="alert" hidden></small>
+<select id="profile" hidden></select>
+<details class="advanced" id="planner-advanced">
+<summary data-i18n="paper.advanced">Advanced settings, scenario and QA template</summary>
+<div class="adv-body">
+<div class="pair"><label><span data-i18n="nw.preset">Preset</span><select id="preset"></select></label><label><span data-i18n="nw.idem">Idempotency key (optional)</span><input id="idem" maxlength="128" placeholder="Reuse a key to prevent duplicate runs" data-i18n-placeholder="nw.idemPlaceholder"></label></div>
 <label><span data-i18n="nw.template">QA Template</span><select id="qa-template"><option value="" data-i18n="nw.templateNone">Custom goal</option></select></label>
 <small class="hint" data-i18n="nw.templateHint">Pick a persona template to fill the goal prompt automatically.</small>
 <label><span data-i18n="nw.goal">Goal (optional)</span><textarea id="goal" maxlength="16000" rows="8" placeholder="Describe what the tester should verify…" data-i18n-placeholder="nw.goalPlaceholder"></textarea></label>
-<div class="pair">
-<label><span data-i18n="nw.mode">Mode</span><select id="mode"></select></label>
-<label><span data-i18n="nw.device">Device</span><select id="profile"></select></label>
-</div>
 <div class="pair">
 <label><span data-i18n="nw.playtime">Playtime</span><select id="playtime">
 <option value="" data-i18n="nw.defaultTime">Default (Preset)</option>
@@ -140,24 +165,44 @@ export const UI_HTML = `<!doctype html>
 <h3 data-i18n="nw.budget">Budget summary</h3>
 <div id="budget-summary" class="budget-grid"></div>
 </div>
-<details class="advanced">
-<summary data-i18n="nw.advanced">Advanced</summary>
-<div class="adv-body">
-<label><span data-i18n="nw.scenario">Scenario</span><select id="scenario" required></select></label>
-<label><span data-i18n="nw.preset">Preset</span><select id="preset"></select></label>
-<label><span data-i18n="nw.idem">Idempotency key (optional)</span><input id="idem" maxlength="128" placeholder="Reuse a key to prevent duplicate runs" data-i18n-placeholder="nw.idemPlaceholder"></label>
+
+<section aria-labelledby="optional-analysis-title">
+<h3 id="optional-analysis-title" data-i18n="nw.analysisStep">Optional: AI Game Analysis</h3>
+<div class="analysis-actions"><button id="analyze" type="button" disabled data-i18n="nw.analyze">Analyze Game with AI</button><button id="analyze-refresh" type="button" disabled data-i18n="nw.refresh">Analyze again (ignore cache)</button></div>
+<div id="analysis" aria-live="polite"></div>
+</section>
 </div>
 </details>
 </div>
-<div class="footer"><span id="form-msg" role="status"></span><button id="start" class="primary" type="submit" disabled data-i18n="nw.start">Start playtest</button></div>
 </section>
-</form>
 <aside id="analysis-logs" hidden class="panel logs-panel" aria-labelledby="logs-title">
 <div class="logs-head"><strong id="logs-title" data-i18n="nw.logs">Analysis Logs</strong><span id="logs-status" role="status"></span></div>
 <div id="logs-body" role="log" tabindex="0"><p class="empty" data-i18n="nw.logsEmpty">Analysis logs will stream here.</p></div>
 </aside>
-</div>
+</form>
+<aside class="paper-stack planner-aside">
+<section class="panel paper-panel" aria-labelledby="summary-title">
+<div class="panel-head"><h2 id="summary-title" data-i18n="paper.summary">Test summary</h2><span id="planner-status" class="paper-tag"></span></div>
+<div class="panel-body planner-summary">
+<div class="summary-count"><small data-i18n="paper.willRun">To run</small><p><strong id="summary-count">0</strong> <span data-i18n="paper.browserTests">browser tests</span></p><span id="summary-scope"></span></div>
+<dl id="summary-limits" class="summary-limits"></dl>
+<div id="summary-sharing" class="summary-sharing"></div>
+<small id="queue-warning" class="warn-note" hidden data-i18n="nw.queueWarning">The worker is offline. Playtests will stay queued until it starts.</small>
+<div class="summary-buttons"><button id="start" form="run-form" class="primary" type="submit" disabled data-i18n="nw.start">Start playtest</button><button id="save-plan" type="button" disabled data-i18n="paper.savePlan">Save as plan</button></div>
+<span id="form-msg" role="status"></span>
+</div></section>
+<section class="panel paper-panel verification">
+<div class="panel-body">
+<h3 data-i18n="paper.checklist">Verification checklist</h3>
+<ul><li data-i18n="paper.checkInput">Real browser mouse / touch input</li><li data-i18n="paper.checkGoal">Goal outcome reported separately</li><li data-i18n="paper.checkEvidence">Screenshots and replayable logs</li></ul>
+<small data-i18n="paper.disclaimer">Physical devices and live ads are not covered by this plan.</small>
+</div></section>
+</aside></div></div>
 </section>
+<dialog id="paper-dialog" class="paper-dialog" aria-labelledby="paper-dialog-title">
+<div class="panel-head"><h2 id="paper-dialog-title"></h2><button type="button" id="paper-dialog-close" data-i18n="paper.close">Close</button></div>
+<div id="paper-dialog-body" class="panel-body"></div>
+</dialog>
 <section id="studio" class="view" hidden>
 <div class="page-head"><div><h1 data-i18n="st.title">Agents &amp; Models</h1><p class="sub" data-i18n="st.sub">Analysis engine, API connection and model pricing.</p></div></div>
 <form id="agent" class="panel" method="post">

@@ -170,6 +170,7 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
     return api('/api/projects').then(function (data) {
       if (request !== state.projectRequest) return;
       state.projects = data.projects || [];
+      state.projectsLoaded = true;
       return Promise.all(state.projects.map(function (p) { return loadProjectDetail(p.projectId); })).then(function () {
         if (request !== state.projectRequest) return;
         renderProjects();
@@ -177,7 +178,7 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
         renderRuns();
         renderReports();
         var select = byId('project');
-        var selected = requestedProject || select.value;
+        var selected = requestedProject || select.value || desk.projectId;
         requestedProject = null;
         select.replaceChildren();
         state.projects.forEach(function (p) { select.add(new Option(p.name + ' (' + p.projectId + ')', p.projectId)); });
@@ -187,13 +188,15 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
         byId('no-projects').hidden = has;
         var error = byId('project-error');
         if (has) error.hidden = true;
+        if (state.view === 'dashboard') refreshDesk();
         if (state.view === 'new' && has && select.value) {
           if (!state.project || state.project.projectId !== select.value || !state.analysisLoaded) loadProject(select.value);
         }
       });
     }).catch(function (err) {
       if (request !== state.projectRequest) return;
-      if (state.view === 'projects') list.replaceChildren(el('p', 'empty err', localizeError(err)));
+      if (state.view === 'dashboard') { deskEmpty('err.generic', false); deskNotice(localizeError(err), true); }
+      else if (state.view === 'projects') list.replaceChildren(el('p', 'empty err', localizeError(err)));
       else {
         var error = byId('project-error');
         error.textContent = localizeError(err);
@@ -399,8 +402,7 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
       else if (current.preset && (d.presets || []).some(function (p) { return p.id === current.preset; })) ps.value = current.preset;
       if (preserve && prev.mode && modes.indexOf(prev.mode) >= 0) md.value = prev.mode;
     }
-    updateBudget();
-    byId('start').disabled = !sc.value || state.starting;
+    loadPlanner(d, preserve);
   }
   function loadQaTemplates() {
     var sel = byId('qa-template');
@@ -444,8 +446,8 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
     box.textContent = '';
     if (!state.project) return;
     var preset = (state.project.presets || []).find(function (p) { return p.id === byId('preset').value; });
-    if (!preset) { box.appendChild(el('p', 'hint', '—')); return; }
-    if (!byId('duration-minutes').checkValidity()) return;
+    if (!preset) { box.appendChild(el('p', 'hint', '—')); renderPlannerSummary(); return; }
+    if (!byId('duration-minutes').checkValidity()) { renderPlannerSummary(); return; }
     preset = scalePreset(preset, selectedMinutes());
     var rows = [['nw.budgetWall', fmtMs(preset.maxWallMs)], ['nw.budgetActions', preset.maxActions], ['nw.budgetModels', preset.maxModelCalls], ['nw.budgetAttempts', preset.maxModelAttempts !== undefined ? preset.maxModelAttempts : preset.maxModelCalls], ['nw.budgetArtifacts', fmtBytes(preset.maxArtifactBytes)]];
     if (preset.maxCostUsd !== undefined) rows.push(['nw.budgetCost', '$' + preset.maxCostUsd]);
@@ -454,10 +456,13 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
       item.append(el('div', 'k', t(row[0])), el('div', 'v', String(row[1])));
       box.appendChild(item);
     });
+    renderPlannerSummary();
   }
   function loadProject(projectId) {
     try { sessionStorage.setItem('playtestProject', projectId); } catch (e) {}
     byId('start').disabled = true;
+    byId('plans-open').disabled = true;
+    byId('save-plan').disabled = true;
     setMsg('');
     state.project = null;
     resetAnalysis();
@@ -477,7 +482,7 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
         state.analysisLoaded = true;
         setMsg(t('nw.savedLoadErr') + localizeError(err), true);
       });
-      if (byId('start').disabled) setMsg(t('nw.addScenario'), true);
+      if (!getPaperScenario() && d.scenarios.length === 0) setMsg(t('nw.addScenario'), true);
     }).catch(function (err) { setMsg(localizeError(err), true); });
   }
   function field(labelKey, control) {
@@ -584,69 +589,59 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
     }
   }
   byId('project').addEventListener('change', function (e) { loadProject(e.target.value); });
-  byId('mode').addEventListener('change', function () {
-    if (!state.project) return;
-    var s = (state.project.scenarios || []).find(function (x) { return x.mode === byId('mode').value; });
-    if (!s) return;
-    byId('scenario').value = s.id;
-    applyScenarioDefaults(s);
-  });
   byId('scenario').addEventListener('change', function () {
     if (!state.project) return;
-    var s = (state.project.scenarios || []).find(function (x) { return x.id === byId('scenario').value; });
-    if (!s) return;
-    byId('mode').value = s.mode;
-    applyScenarioDefaults(s);
+    var scenario = (state.project.scenarios || []).find(function (x) { return x.id === byId('scenario').value; });
+    delete byId('scenario-picker').dataset.open;
+    setPlanScenario(scenario || null);
+    if (scenario) byId('scenario-chip').querySelector('button')?.focus();
   });
   byId('preset').addEventListener('change', updateBudget);
   byId('playtime').addEventListener('change', updateBudget);
   byId('duration-minutes').addEventListener('input', updateBudget);
   byId('run-form').addEventListener('submit', function (e) {
     e.preventDefault();
-    var body = { projectId: byId('project').value, scenarioId: byId('scenario').value };
-    if (byId('profile').value === 'both') body.profileIds = ['desktop', 'mobile-portrait'];
-    else if (byId('profile').value) body.profileId = byId('profile').value;
-    if (byId('preset').value) body.presetId = byId('preset').value;
-    var goal = byId('goal').value;
-    if (goal.trim()) body.goal = goal;
-    var idem = byId('idem').value.trim();
-    if (idem) body.idempotencyKey = idem;
-    startRun(body);
+    var body = plannerBody(), saved = plan.saved;
+    if (!body) return;
+    var matchesSaved = saved && ['scenarioId', 'profileIds', 'presetId', 'goal', 'durationMinutes', 'buildVersion'].every(function (key) {
+      return JSON.stringify(body[key]) === JSON.stringify(saved.config[key]);
+    });
+    startRun(body, matchesSaved ? saved : null);
   });
-  function startRun(body) {
+  function startRun(body, saved) {
     if (state.starting || !byId('duration-minutes').reportValidity()) return;
     var minutes = selectedMinutes();
     if (minutes !== undefined) body.durationMinutes = minutes;
     state.starting = true;
-    byId('start').disabled = true;
+    renderPlannerSummary();
     setMsg(t('nw.starting'), false);
-    api('/api/runs', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-    }).then(function (data) {
+    var endpoint = saved ? '/api/plans/' + encodeURIComponent(saved.planId) + '/run' : '/api/runs';
+    api(endpoint, paperJson(saved ? { idempotencyKey: body.idempotencyKey, version: saved.version } : body)).then(function (data) {
       byId('idem').value = '';
+      plan.key = null;
       if (data.runs && data.runs.length > 1) {
         setMsg(t('nw.batchCreated') + data.batchId + ' · ' + data.runs.length + t('nw.batchRuns'), false);
       } else {
         setMsg((data.created ? t('nw.created') : t('nw.existing')) + data.run.runId, false);
       }
       loadRuns();
-      location.hash = '#run/' + encodeURIComponent(data.run.runId);
+      location.hash = batchHash(data.batchId);
     }).catch(function (err) {
       setMsg(localizeError(err), true);
     }).finally(function () {
       state.starting = false;
-      byId('start').disabled = !byId('scenario').value;
+      renderPlannerSummary();
     });
   }
 
-  function selectRun(runId) {
+  function selectRun(runId, initialTab) {
     if (state.source) { state.source.close(); state.source = null; }
     state.selected = runId;
     state.lastSeq = -1;
     state.detail = null;
     state.timelineEvents = [];
     state.runFindings = null;
-    state.tab = 'activity';
+    state.tab = initialTab || 'activity';
     state.zoom100 = false;
     state.selectedFrameId = null;
     var detail = byId('detail');
@@ -1418,6 +1413,7 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
       fields.apiKey.placeholder = config.hasApiKey ? config.apiKeyMasked : t('st.optional');
       state.agentConfig = config;
       renderAgentSelectors(config);
+      if (state.view === 'new') renderPlanner();
       providerChanged();
       feedback.textContent = body ? t('st.saved') : '';
       group.disabled = save.disabled = false;
@@ -1466,20 +1462,29 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
     if (!box) return;
     box.textContent = '';
     var items = [{ label: t('nav.overview'), href: '#dashboard' }];
-    if (state.view === 'dashboard') items = [{ label: t('nav.overview') }];
+    if (state.view === 'dashboard') {
+      var project = deskProject();
+      items = [{ label: t('nav.projects'), href: '#projects' }];
+      if (project) items.push({ label: project.name, href: '#projects' });
+      items.push({ label: desk.pinnedBatch ? t('paper.batch', { id: shortId(desk.pinnedBatch) }) : t('nav.overview') });
+    }
     else if (state.view === 'projects') items.push({ label: t('nav.projects') });
     else if (state.view === 'runs') items.push({ label: t('nav.runs') });
     else if (state.view === 'findings') items.push({ label: t('nav.findings') });
     else if (state.view === 'reports') items.push({ label: t('nav.reports') });
     else if (state.view === 'studio') items.push({ label: t('nav.studio') });
     else if (state.view === 'settings') items.push({ label: t('nav.settings') });
-    else if (state.view === 'new') items.push({ label: t('nav.new') });
+    else if (state.view === 'new') {
+      items = [{ label: t('nav.projects'), href: '#projects' }];
+      if (state.project) items.push({ label: state.project.name, href: '#projects' });
+      items.push({ label: t('paper.new') });
+    }
     else if (state.view === 'report') {
       items.push({ label: t('nav.runs'), href: '#runs' });
       items.push({ label: state.selected ? shortId(state.selected) : t('run.loading'), mono: true });
     }
     items.forEach(function (item, index) {
-      if (index > 0) box.appendChild(el('span', 'sep', '/'));
+      if (index > 0) box.appendChild(el('span', 'sep', '›'));
       if (item.href && index < items.length - 1) {
         var a = el('a', '', item.label);
         a.href = item.href;
@@ -1489,7 +1494,12 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
   }
   function navigate() {
     var hash = location.hash.slice(1);
-    var runId = hash.indexOf('run/') === 0 ? decodeURIComponent(hash.slice(4)) : '';
+    var route = hash.split('/');
+    var runId = route[0] === 'run' ? decodeURIComponent(route[1] || '') : '';
+    var batch = route[0] === 'batch' ? decodeURIComponent(route[1] || '') : null;
+    if (desk.pinnedBatch !== batch) { desk.payload = null; desk.request++; }
+    desk.pinnedBatch = batch;
+    deskNotice('', false);
     var views = ['projects', 'studio', 'new', 'runs', 'findings', 'reports', 'settings'];
     var view = runId ? 'report' : views.indexOf(hash) >= 0 ? hash : 'dashboard';
     state.view = view;
@@ -1497,18 +1507,21 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
     document.querySelectorAll('main .view').forEach(function (section) { section.hidden = section.id !== view; });
     document.querySelectorAll('#main-nav a').forEach(function (link) {
       var target = link.getAttribute('href').slice(1);
-      if (target === (runId ? 'runs' : view)) link.setAttribute('aria-current', 'page');
+      if (target === (runId ? 'runs' : view === 'new' ? 'projects' : view)) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     });
     byId('rail').classList.remove('nav-open');
     byId('nav-toggle').setAttribute('aria-expanded', 'false');
     renderCrumbs();
     if (runId) {
-      if (state.selected !== runId) selectRun(runId);
+      var tab = route[2] === 'findings' ? 'findings' : 'activity';
+      if (state.selected !== runId) selectRun(runId, tab);
+      else { state.tab = tab; showTab(); }
     } else {
       if (state.source) { state.source.close(); state.source = null; }
       state.selected = null;
-      if (view === 'projects' || view === 'new') refreshProjects();
+      if (view === 'projects' || view === 'new' || view === 'dashboard') refreshProjects();
+      if (view === 'dashboard') { if (desk.payload) renderDesk(); else deskEmpty('paper.loading', false); refreshDesk(); }
       if (view === 'new') loadQaTemplates();
       if (view === 'studio') syncAgent();
       if (view === 'findings') { refreshFindingsRuns(); renderPageFindings(); }
@@ -1539,7 +1552,7 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
       savedDensity = localStorage.getItem('gqa.density');
       savedLang = localStorage.getItem('gqa.lang');
     } catch (e) {}
-    setTheme(savedTheme || 'graphite');
+    setTheme(savedTheme || 'paper');
     setDensity(savedDensity || 'normal');
     setLanguageLocal(savedLang || 'en');
     applyI18n();

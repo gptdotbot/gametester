@@ -1,3 +1,5 @@
+import { UI_PAPER_CSS } from "./paper-styles.js";
+
 export const UI_CSS = `
 *{box-sizing:border-box}
 :root{
@@ -277,4 +279,4 @@ h1{font-size:24px}
 .project-grid{grid-template-columns:minmax(0,1fr)}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
-`;
+` + UI_PAPER_CSS;
