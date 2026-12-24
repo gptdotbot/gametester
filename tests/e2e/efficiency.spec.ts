@@ -375,7 +375,7 @@ describe("guarded action batching, bounded context and cost caps", () => {
     cleanups.push(() => mock.close());
     const service = new PlaytestService({ dataDir: dir });
     cleanups.push(() => service.close());
-    service.registerProject(writeManifest(dir, site, mock.url));
+    service.registerProject(writeManifest(dir, site, mock.url, { scenario: { observationMode: "assisted-readonly" } }));
     const run = await runScenario(dir, path.join(dir, "manifest.yaml"), service);
     expect(run.state).toBe("completed");
     expect(run.verdict).toBe("passed");
@@ -426,7 +426,7 @@ describe("guarded action batching, bounded context and cost caps", () => {
     cleanups.push(() => mock.close());
     const service = new PlaytestService({ dataDir: dir });
     cleanups.push(() => service.close());
-    service.registerProject(writeManifest(dir, site, mock.url));
+    service.registerProject(writeManifest(dir, site, mock.url, { scenario: { observationMode: "assisted-readonly" } }));
     const run = await runScenario(dir, path.join(dir, "manifest.yaml"), service);
     expect(run.actionsCount).toBe(1);
     expect(run.goalVerification).toBe("verified_fail");

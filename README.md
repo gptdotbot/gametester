@@ -117,6 +117,20 @@ Use an absolute path to the CLI entry point in client configurations. The worker
 - **Live timeline streaming** uses an incremental byte-cursor reader per SSE connection (bounded bytes/events per poll, backpressure, reconnect via `afterSeq`/`Last-Event-ID`, and gzip finalization handling).
 - **Analysis cache** is keyed by project, immutable build/content digest, analyzer/method version, provider/model/config, prompt/schema revision and external-transfer consent. Mutable URL targets use a content snapshot plus TTL. Use the “Analyze again (ignore cache)” button or `?refresh=1` to force reanalysis; corrupt or missing cache never triggers an automatic paid call.
 
+Action results retain the dispatch status, guard result and the observed
+transition independently. Pixel evidence and viewport-visible game text are
+not proof of semantic success; a timer change alone is uncertain. Exploration
+refreshes current level/counters from visible text, clears stale move history
+on scene/retry changes and uses fresh screenshots when no state is readable.
+Previously exported replay routes retain their legacy hash comparison.
+
+For optional local provider diagnostics, set GQA_DEBUG_LLM=1 or
+GQA_DEBUG_LLM_FILE to an explicit output path. The JSONL records requests
+without images and responses, with the configured credential and common
+secret formats redacted. The default lives under .gameplay-qa/debug;
+it is disabled by default and the default file is outside run exports. Keep any custom path outside run directories. These diagnostics
+can still contain private game/guide text; keep them local.
+
 ## Benchmarks
 
 ```bash

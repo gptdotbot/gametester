@@ -134,15 +134,17 @@ export const JS_STUDIO = String.raw`
   }
   function populateThinking(level) {
     var type = profileFields.provider.value;
-    var levels = type === 'omp' ? ['minimal', 'low', 'medium', 'high', 'xhigh', 'none']
-      : type === 'openai-compat' && studio.modelInfo ? studio.modelInfo.thinkingLevels || [] : [];
+    var reported = type === 'openai-compat' && studio.modelInfo && Array.isArray(studio.modelInfo.thinkingLevels) && studio.modelInfo.thinkingLevels.length
+      ? studio.modelInfo.thinkingLevels : null;
+    var levels = type === 'omp' || type === 'openai-compat'
+      ? (reported || ['minimal', 'low', 'medium', 'high', 'xhigh', 'none']) : [];
     profileFields.thinkingLevel.replaceChildren(new Option(effortLabel('default'), 'default'));
     ['minimal', 'low', 'medium', 'high', 'xhigh', 'none'].forEach(function (value) {
       if (levels.includes(value)) profileFields.thinkingLevel.add(new Option(effortLabel(value), value));
     });
     profileFields.thinkingLevel.value = levels.includes(level) ? level : 'default';
     var hint = byId('thinking-hint');
-    hint.textContent = levels.length ? '' : t('st.thinkingUnknown');
+    hint.textContent = type === 'openai-compat' && !reported ? t('st.thinkingUnknown') : '';
     var cap = byId('model-capabilities');
     var supportsImage = studio.modelInfo?.supportsImage;
     cap.hidden = typeof supportsImage !== 'boolean' || type !== 'openai-compat';
@@ -268,7 +270,9 @@ export const JS_STUDIO = String.raw`
       outputPrice: provider === 'openai-compat' ? numericField('outputPrice') : null,
       cacheReadPrice: provider === 'openai-compat' ? numericField('cacheReadPrice') : null,
       thinkingLevel: profileFields.thinkingLevel.value || 'default',
-      thinkingLevels: provider === 'openai-compat' ? studio.modelInfo?.thinkingLevels : undefined
+      thinkingLevels: provider === 'openai-compat'
+        ? (studio.modelInfo?.thinkingLevels?.length ? studio.modelInfo.thinkingLevels : undefined)
+        : undefined
     };
     var list = (config.modelProfiles || []).filter(function (p) { return p.id !== id; }).concat([profile]);
     syncAgent({ modelProfiles: list }, 'profile-status', function () { editProfile(id); });

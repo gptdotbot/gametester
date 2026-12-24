@@ -6,6 +6,7 @@ export type StuckRecovery = "alternative_input" | "reload" | "replan";
 export interface StuckObservation {
   visualHash: string | null;
   visualHashMasked?: string | null;
+  observedProgress?: boolean;
 }
 
 export interface StuckState {
@@ -52,6 +53,13 @@ export class StuckDetector {
 
   record(observation: StuckObservation, lastActionSignature: string | null, allowReload: boolean): StuckState {
     const hash = observation.visualHashMasked ?? observation.visualHash;
+    if (observation.observedProgress) {
+      this.reset();
+      this.recoveryStage = 0;
+      this.lastHash = hash;
+      this.lastActionSig = lastActionSignature;
+      return { stuck: false, reason: null, recovery: null, noChangeCount: 0, loopCount: 0, hashDistance: null };
+    }
     let hashDistance: number | null = null;
     if (hash && this.lastHash) {
       hashDistance = hammingDistance(hash, this.lastHash);

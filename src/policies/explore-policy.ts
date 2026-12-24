@@ -4,6 +4,7 @@ import type { ObservationMode } from "../contracts/manifest.js";
 import { safeJoin } from "../security/paths.js";
 import { evidenceWebpToJpeg, pngToModelJpeg } from "../evidence/screenshots.js";
 import { StuckDetector } from "./stuck-detector.js";
+import { indicatesBoardProgress } from "./observed-state.js";
 import type {
   PlannedAction,
   PlayPolicy,
@@ -75,6 +76,7 @@ export class ExplorePolicy implements PlayPolicy {
   private recentReason: string | undefined;
   private helperAdvice: { text: string; hash: string | null } | undefined;
   private primarySinceHelper = 6;
+  private lastOutcomeObservation: string | undefined;
   private readonly maxPlanActions: number;
   private readonly screenshotMaxBytes: number;
   private readonly observationMode?: ObservationMode;
@@ -134,10 +136,14 @@ export class ExplorePolicy implements PlayPolicy {
       ? "RECOVERY: The last decisions did not produce a useful action. Re-read the board and choose a visible control or a different move, not another wait."
       : null;
     if (!isWaitAction || this.consecutiveWaits >= 3) {
+      const last = ctx.memory.lastOutcome;
+      const freshOutcome = last && last.observationId !== this.lastOutcomeObservation;
+      if (last) this.lastOutcomeObservation = last.observationId;
       const stuckState = this.stuck.record(
         {
           visualHash: ctx.observation.visualHash,
           visualHashMasked: ctx.observation.visualHashMasked ?? null,
+          observedProgress: !!freshOutcome && !!last && indicatesBoardProgress(last),
         },
         ctx.memory.lastActionSignature,
         ctx.allowReload,
@@ -220,13 +226,17 @@ export class ExplorePolicy implements PlayPolicy {
         currentScreen: ctx.memory.currentScreen.slice(0, 200),
         knownControls: ctx.memory.knownControls.slice(0, 8).map((v) => v.slice(0, 100)),
         lastSteps: (recoveryHint ? [...ctx.memory.lastSteps, recoveryHint] : ctx.memory.lastSteps)
-          .slice(-6)
-          .map((v) => v.slice(0, 180)),
-        findings: ctx.memory.findings.slice(-5).map((v) => String(v).slice(0, 180)),
-        learnedMechanics: ctx.memory.learnedMechanics?.slice(0, 1300),
-        levelStrategy: ctx.memory.levelStrategy?.slice(0, 700),
+          .slice(-20)
+          .map((v) => v.slice(0, 200)),
+        findings: ctx.memory.findings.slice(-10).map((v) => String(v).slice(0, 200)),
+        learnedMechanics: ctx.memory.learnedMechanics?.slice(0, 4000),
+        levelStrategy: ctx.memory.levelStrategy?.slice(0, 2000),
         levelProgress: ctx.memory.levelProgress?.slice(0, 700),
-        failedMoves: ctx.memory.failedMoves?.slice(-5).map((v) => v.slice(0, 140)),
+        failedMoves: ctx.memory.failedMoves?.slice(-10).map((v) => v.slice(0, 160)),
+        observedState: ctx.memory.observedState,
+        progressHypothesis: ctx.memory.progressHypothesis,
+        observedEffects: ctx.memory.observedEffects,
+        retryEvidence: ctx.memory.retryEvidence,
       },
       screenshotDataUrl,
       // Source analysis is only forwarded for explicit source-aware modes;
@@ -277,9 +287,14 @@ export class ExplorePolicy implements PlayPolicy {
       // Ask for full-resolution evidence once when the model output is unclear.
       this.forceFullFrame = true;
     }
-    for (const key of ["learnedMechanics", "levelStrategy", "levelProgress"] as const) {
+    for (const key of ["learnedMechanics", "levelStrategy"] as const) {
       const value = decision.memoryUpdate?.[key];
-      if (typeof value === "string" && value.trim()) ctx.memory[key] = value.slice(0, 5000);
+      if (typeof value === "string" && value.trim()) ctx.memory[key] = value.slice(0, key === "learnedMechanics" ? 4000 : 2000);
+    }
+    // Pre-action model hypothesis, never a host-verified outcome.
+    const progress = decision.memoryUpdate?.levelProgress;
+    if (typeof progress === "string" && progress.trim()) {
+      ctx.memory.progressHypothesis = { observationId: ctx.observation.observationId, text: progress.slice(0, 400) };
     }
 
     const plan: PlannedAction[] = [];
@@ -299,7 +314,10 @@ export class ExplorePolicy implements PlayPolicy {
         spec,
         description: item.description ? item.description.slice(0, 200) : spec.kind,
       };
-      if (item.postcondition !== undefined) mapped.postcondition = item.postcondition;
+      if (item.postcondition !== undefined &&
+          !(mode === "visual-only" && (item.postcondition.type === "probe" || item.postcondition.type === "storageEquals"))) {
+        mapped.postcondition = item.postcondition;
+      }
       plan.push(mapped);
     }
     // Safe default: one action per turn. Multi-action sequences are allowed

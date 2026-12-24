@@ -1,4 +1,6 @@
 import type { ActionSpec } from "../contracts/action.js";
+import type { ActionOutcome } from "../contracts/action-outcome.js";
+import type { ObservedState } from "./observed-state.js";
 import type {
   Confidence,
   FindingCategory,
@@ -48,6 +50,13 @@ export interface PolicyMemory {
   learnedMechanics?: string;
   levelStrategy?: string;
   levelProgress?: string;
+  observedState?: ObservedState;
+  observedSceneKey?: string;
+  observedScopeKey?: string;
+  progressHypothesis?: { observationId: string; text: string };
+  observedEffects?: string[];
+  retryEvidence?: string[];
+  lastOutcome?: ActionOutcome & { observationId: string };
   failedMoves?: string[];
   findings: string[];
   stepIndex: number;
@@ -63,6 +72,7 @@ export interface ActionResultInfo {
   observationBefore: string;
   observationAfter: string | null;
   visualChanged: boolean;
+  outcome?: ActionOutcome;
 }
 
 export interface ModelUsage {

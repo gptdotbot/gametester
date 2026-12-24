@@ -24,7 +24,7 @@ import { TargetUnreachableError, UnsafeNavigationError } from "../driver.js";
 import { normalizeToCss, viewportBox, type CssPoint } from "./coordinates.js";
 import { DesktopInput, sleep } from "./input-desktop.js";
 import { TouchCdpInput } from "./input-touch-cdp.js";
-import { evaluatePostcondition, waitForReady } from "./readiness.js";
+import { evaluatePostcondition, pixelDiffRatio, waitForReady } from "./readiness.js";
 import {
   TelemetryCollector,
   installPerfProbe,
@@ -120,8 +120,36 @@ const DOM_SNAPSHOT_FN = (selector: string): DomSnapshot => {
   } catch {
     probe = null;
   }
-  const bodyText = document.body?.innerText ?? "";
-  const interactive = document.querySelectorAll(selector).length;
+  const visibleBox = (box: DOMRect) => box.width > 0 && box.height > 0 &&
+    box.bottom > 0 && box.right > 0 && box.top < window.innerHeight && box.left < window.innerWidth;
+  const visible = (el: Element) => {
+    const style = getComputedStyle(el);
+    return style.visibility !== "hidden" && style.visibility !== "collapse" && style.display !== "none" &&
+      style.opacity !== "0" && el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true }) &&
+      visibleBox(el.getBoundingClientRect());
+  };
+  // Bounded, viewport-visible text rather than a hidden scene or whole document.
+  const parts: string[] = [];
+  if (document.body) {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    let length = 0;
+    for (let i = 0; i < 1200 && length < 2000; i++) {
+      const node = walker.nextNode();
+      if (!node) break;
+      const parent = node.parentElement;
+      const text = node.textContent?.trim();
+      if (!parent || !text || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(parent.tagName)) continue;
+      if (parent.closest("[hidden], [aria-hidden='true']") || !visible(parent)) continue;
+      range.selectNodeContents(node);
+      if (!visibleBox(range.getBoundingClientRect())) continue;
+      const part = text.slice(0, 2000 - length);
+      parts.push(part);
+      length += part.length + 1;
+    }
+  }
+  const bodyText = parts.join("\n");
+  const interactive = [...document.querySelectorAll(selector)].slice(0, 1200).filter(visible).length;
   return {
     title: document.title ?? "",
     url: window.location.href,
@@ -746,6 +774,19 @@ export class ChromiumDriver implements BrowserDriver {
     }
     await sleep(100, signal);
     this.assertSafeLocation();
+  }
+
+  /** Compare the same samples used by pixel guards, independent of screenshot dedup. */
+  actionPixelEvidence(before: Observation, after: Observation): { pixelRatio: number | null; boardPixelRatio: number | null } {
+    const a = this.pixelSamples.get(before.observationId);
+    const b = this.pixelSamples.get(after.observationId);
+    if (!a || !b || a.length !== 1024 || b.length !== 1024 ||
+        before.imagePixels.width !== after.imagePixels.width ||
+        before.imagePixels.height !== after.imagePixels.height) return { pixelRatio: null, boardPixelRatio: null };
+    return {
+      pixelRatio: pixelDiffRatio(a, b),
+      boardPixelRatio: pixelDiffRatio(a.subarray(5 * 32, 29 * 32), b.subarray(5 * 32, 29 * 32)),
+    };
   }
 
   async checkPostcondition(

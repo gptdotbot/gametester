@@ -35,7 +35,7 @@ export interface BoundedObservationContext {
     probe: unknown;
     viewportCss: { width: number; height: number };
   };
-  memory: Pick<PolicyMemory, "currentScreen" | "knownControls" | "lastSteps" | "findings"> & Partial<Pick<PolicyMemory, "learnedMechanics" | "levelStrategy" | "levelProgress" | "failedMoves">>;
+  memory: Pick<PolicyMemory, "currentScreen" | "knownControls" | "lastSteps" | "findings"> & Partial<Pick<PolicyMemory, "learnedMechanics" | "levelStrategy" | "levelProgress" | "failedMoves" | "observedState" | "progressHypothesis" | "retryEvidence" | "observedEffects">>;
   screenshotDataUrl: string | null;
   recentScreenshots?: string[];
   projectAnalysisSummary?: string;
