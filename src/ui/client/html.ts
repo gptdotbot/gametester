@@ -139,15 +139,16 @@ export const UI_HTML = `<!doctype html>
 <label id="scenario-picker" for="scenario" hidden><span data-i18n="nw.scenario">Scenario</span><select id="scenario"></select></label>
 <div role="group" id="profile-cards" class="profile-grid" aria-label="Browser profiles" data-i18n-aria="paper.browserProfiles"></div>
 <details id="extra-profiles" class="extra-profiles" hidden><summary data-i18n="paper.moreProfiles">More browser profiles</summary><div id="extra-profile-cards" class="profile-grid"></div></details>
-<small id="scope-error" class="err" role="alert" hidden></small>
+<div class="guide-warning"><small id="scope-error" class="err" role="alert" hidden></small><button id="planner-edit-guide" class="text-action" type="button" hidden data-i18n="pr.guideEdit">Edit game guide</button></div>
 <select id="profile" hidden></select>
-<details class="advanced" id="planner-advanced">
+<details class="advanced" id="planner-advanced" open>
 <summary data-i18n="paper.advanced">Advanced settings, scenario and QA template</summary>
 <div class="adv-body">
 <div class="pair"><label><span data-i18n="nw.preset">Preset</span><select id="preset"></select></label><label><span data-i18n="nw.idem">Idempotency key (optional)</span><input id="idem" maxlength="128" placeholder="Reuse a key to prevent duplicate runs" data-i18n-placeholder="nw.idemPlaceholder"></label></div>
 <label><span data-i18n="nw.template">QA Template</span><select id="qa-template"><option value="" data-i18n="nw.templateNone">Custom goal</option></select></label>
 <small class="hint" data-i18n="nw.templateHint">Pick a persona template to fill the goal prompt automatically.</small>
-<label><span data-i18n="nw.goal">Goal (optional)</span><textarea id="goal" maxlength="16000" rows="8" placeholder="Describe what the tester should verify…" data-i18n-placeholder="nw.goalPlaceholder"></textarea></label>
+<input type="hidden" id="goal">
+<label id="extra-field"><span data-i18n="nw.extra">Additional test instructions (optional)</span><textarea id="extra-instruction" maxlength="4000" rows="3" data-i18n-placeholder="nw.extraPlaceholder"></textarea></label>
 <div class="pair">
 <label><span data-i18n="nw.playtime">Playtime</span><select id="playtime">
 <option value="" data-i18n="nw.defaultTime">Default (Preset)</option>
@@ -158,7 +159,7 @@ export const UI_HTML = `<!doctype html>
 <option value="180" data-i18n="nw.hour3">3 hours</option>
 <option value="custom" data-i18n="nw.customTime">Custom</option>
 </select></label>
-<label id="custom-time" hidden><span data-i18n="nw.minutes">Minutes (1–180)</span>
+<label id="custom-time" hidden><span id="duration-label" data-i18n="nw.minutes">Minutes (1–180)</span>
 <input id="duration-minutes" type="number" min="1" max="180" step="1" value="15" required disabled></label>
 </div>
 <div class="budget-box">
@@ -166,19 +167,12 @@ export const UI_HTML = `<!doctype html>
 <div id="budget-summary" class="budget-grid"></div>
 </div>
 
-<section aria-labelledby="optional-analysis-title">
-<h3 id="optional-analysis-title" data-i18n="nw.analysisStep">Optional: AI Game Analysis</h3>
-<div class="analysis-actions"><button id="analyze" type="button" disabled data-i18n="nw.analyze">Analyze Game with AI</button><button id="analyze-refresh" type="button" disabled data-i18n="nw.refresh">Analyze again (ignore cache)</button></div>
-<div id="analysis" aria-live="polite"></div>
-</section>
+
 </div>
 </details>
 </div>
 </section>
-<aside id="analysis-logs" hidden class="panel logs-panel" aria-labelledby="logs-title">
-<div class="logs-head"><strong id="logs-title" data-i18n="nw.logs">Analysis Logs</strong><span id="logs-status" role="status"></span></div>
-<div id="logs-body" role="log" tabindex="0"><p class="empty" data-i18n="nw.logsEmpty">Analysis logs will stream here.</p></div>
-</aside>
+
 </form>
 <aside class="paper-stack planner-aside">
 <section class="panel paper-panel" aria-labelledby="summary-title">
@@ -204,57 +198,73 @@ export const UI_HTML = `<!doctype html>
 <div id="paper-dialog-body" class="panel-body"></div>
 </dialog>
 <section id="studio" class="view" hidden>
-<div class="page-head"><div><h1 data-i18n="st.title">Agents &amp; Models</h1><p class="sub" data-i18n="st.sub">Analysis engine, API connection and model pricing.</p></div></div>
-<form id="agent" class="panel" method="post">
-<fieldset disabled>
-<input type="hidden" name="language" id="agent-language" value="tr">
+<div class="page-head"><div><h1 data-i18n="st.title">Agents &amp; Models</h1><p class="sub" data-i18n="st.sub">Save connections, build model profiles and assign their roles.</p></div></div>
+<p id="feedback" class="hint" role="status"></p>
+<form id="agent-roles" class="panel studio-roles" method="post">
+<div class="panel-head"><h2 data-i18n="st.roles">Active model roles</h2></div>
+<fieldset disabled class="panel-body">
+<p id="studio-legacy" class="hint" hidden></p>
+<div class="pair">
+<label><span data-i18n="st.primary">Standard model</span><select name="primary"></select></label>
+<label><span data-i18n="st.helper">Helper model</span><select name="helper"></select></label>
+</div>
+<p class="hint" data-i18n="st.roleHint">The standard model plays. The optional helper reviews difficult situations or drafts a game guide on request.</p>
+<div class="inline-actions"><button class="primary" type="submit" data-i18n="st.saveRoles">Save roles</button><span id="role-status" role="status"></span></div>
+</fieldset>
+</form>
+<div class="studio-grid">
+<section class="panel" aria-labelledby="connection-title">
+<div class="panel-head"><h2 id="connection-title" data-i18n="st.connections">Provider connections</h2><button id="connection-new" type="button" class="btn-sm" data-i18n="st.newConnection">New connection</button></div>
 <div class="panel-body form-blocks">
-<div class="form-block">
-<h2 data-i18n="st.profiles">Connections &amp; Model Profiles</h2>
-<p class="hint" data-i18n="st.profilesHint">Reusable connections and model profiles. API keys are stored in a separate local secret store.</p>
+<div id="connection-cards" class="studio-cards"></div>
+<form id="agent-connection" method="post">
+<fieldset disabled class="form-block">
+<label><span data-i18n="st.connectionName">Connection name</span><input name="connectionName" maxlength="128"></label>
+<label><span data-i18n="st.baseUrl">API Base URL</span><input name="baseUrl" type="url" required placeholder="https://example.com/v1"></label>
+<label><span data-i18n="st.apiKey">API Token/Key</span><input type="password" name="apiKey" autocomplete="new-password"><small data-i18n="st.apiKeyHint">Leave blank to keep the key for the same URL. Keys are kept in the local secret store.</small></label>
+<label class="toggle"><input type="checkbox" role="switch" name="allowExternalModel"><span data-i18n="st.allowExternal">Allow External Model (sends game observations to this API)</span></label>
+<div class="inline-actions"><button class="primary" type="submit" data-i18n="st.saveConnection">Save connection</button><button type="button" id="connection-delete" class="btn-danger" disabled data-i18n="st.delete">Delete</button><span id="connection-status" role="status"></span></div>
+</fieldset>
+</form>
+</div>
+</section>
+<section class="panel" aria-labelledby="model-title">
+<div class="panel-head"><h2 id="model-title" data-i18n="st.modelProfiles">Model profiles</h2><button id="profile-new" type="button" class="btn-sm" data-i18n="st.newProfile">New profile</button></div>
+<div class="panel-body form-blocks">
+<div id="studio-profile-cards" class="studio-cards"></div>
+<form id="agent-profile" method="post">
+<fieldset disabled class="form-block">
 <div class="pair">
-<label><span data-i18n="st.connectionSelect">Connection</span><select id="connection-select"><option value="" data-i18n="st.none">None</option></select></label>
-<label><span data-i18n="st.connectionName">Connection name</span><input id="connection-name" maxlength="128"></label>
+<label><span data-i18n="st.profileName">Profile name (optional)</span><input name="profileName" maxlength="128"></label>
+<label><span data-i18n="st.provider">Mode</span><select name="provider"><option value="openai-compat" data-i18n="st.providerApi">API</option><option value="omp" data-i18n="st.providerOmp">OMP Agent</option><option value="fake" data-i18n="st.providerFake">Offline</option></select></label>
 </div>
-<div class="inline-actions"><button type="button" id="connection-save" data-i18n="st.saveConnection">Save connection</button><button type="button" id="connection-delete" data-i18n="st.delete">Delete</button><span id="connection-status" role="status"></span></div>
-<div class="pair">
-<label><span data-i18n="st.profileSelect">Model profile</span><select id="profile-select"><option value="" data-i18n="st.none">None</option></select></label>
-<label><span data-i18n="st.profileName">Profile name</span><input id="profile-name" maxlength="128"></label>
-</div>
-<div class="inline-actions"><button type="button" id="profile-save" data-i18n="st.saveProfile">Save profile</button><button type="button" id="profile-delete" data-i18n="st.delete">Delete</button><span id="profile-status" role="status"></span></div>
-</div>
-<div class="form-block">
-<h2 data-i18n="st.engine">Analysis Engine</h2>
-<p class="hint" data-i18n="st.engineHint">Choose how AI analysis inspects the game.</p>
-<label><span data-i18n="st.engine">Analysis Engine</span><select name="analysisEngine"><option value="api" data-i18n="st.engineApi">Direct API (Vision + Code Summary)</option><option value="pi" data-i18n="st.enginePi">Pi Agent (Deep Codebase Reader)</option><option value="omp" data-i18n="st.engineOmp">OMP Agent (Read-only Code + Screenshot)</option></select></label>
-</div>
-<div class="form-block">
-<h2 data-i18n="st.connection">Connection</h2>
-<label><span data-i18n="st.provider">Mode</span><select name="provider"><option value="fake" data-i18n="st.providerFake">Offline</option><option value="openai-compat" data-i18n="st.providerApi">API</option><option value="omp" data-i18n="st.providerOmp">OMP Agent (Decision Pilot)</option></select></label>
-<div id="provider-fields" class="form-blocks">
-<div class="form-block">
-<label><span data-i18n="st.baseUrl">API Base URL</span><input name="baseUrl" type="url" placeholder="https://example.com/v1"></label>
-<label><span data-i18n="st.apiKey">API Token/Key</span><input type="password" name="apiKey" autocomplete="new-password"><small data-i18n="st.apiKeyHint">Leave blank to reuse the saved key for this URL. Keys are stored in plaintext.</small></label>
+<div id="model-connection" class="form-block">
+<label><span data-i18n="st.connectionSelect">Connection</span><select name="connectionId"></select></label>
 <div class="inline-actions"><button type="button" id="fetch-models" data-i18n="st.fetch">Test &amp; Fetch Models</button><span id="model-status" role="status"></span></div>
-</div>
-<div class="form-block">
-<h2 data-i18n="st.modelBlock">Model &amp; Overrides</h2>
 <label id="model-list" hidden><span data-i18n="st.modelSelect">Model</span><select id="models"></select></label>
-<label><span data-i18n="st.modelId">Model ID</span><input name="model" maxlength="256" placeholder="Select a model or enter an ID" data-i18n-placeholder="st.modelPlaceholder"></label>
+</div>
+<label id="model-id-field"><span data-i18n="st.modelId">Model ID</span><input name="model" maxlength="256" placeholder="Select a model or enter an ID" data-i18n-placeholder="st.modelPlaceholder"></label>
+<div class="pair">
+<label><span data-i18n="st.thinking">Thinking level</span><select name="thinkingLevel"></select><small id="thinking-hint"></small></label>
+<label><span data-i18n="st.engine">Analysis engine</span><select name="analysisEngine"><option value="api" data-i18n="st.engineApi">Direct API</option><option value="pi" data-i18n="st.enginePi">Pi Agent</option><option value="omp" data-i18n="st.engineOmp">OMP Agent</option></select></label>
+</div>
+<p id="model-capabilities" class="hint" hidden></p>
+<details class="advanced" id="model-metadata">
+<summary data-i18n="st.modelMetadata">Context &amp; pricing</summary>
+<div class="adv-body">
 <label><span data-i18n="st.context">Context Size (tokens, optional)</span><input type="number" min="1" name="contextSize"></label>
 <div class="triple">
 <label><span data-i18n="st.inputPrice">Input Price per 1M tokens (optional)</span><input type="number" min="0" step="any" name="inputPrice"></label>
 <label><span data-i18n="st.outputPrice">Output Price per 1M tokens (optional)</span><input type="number" min="0" step="any" name="outputPrice"></label>
 <label><span data-i18n="st.cacheReadPrice">Cache Read Price per 1M tokens (optional)</span><input type="number" min="0" step="any" name="cacheReadPrice"></label>
-</div>
-<label class="toggle"><input type="checkbox" role="switch" name="allowExternalModel"><span data-i18n="st.allowExternal">Allow External Model (sends game observations to this API)</span></label>
-</div>
-</div>
-</div>
-</div>
+</div></div>
+</details>
+<div class="inline-actions"><button class="primary" type="submit" data-i18n="st.saveProfile">Save profile</button><button type="button" id="profile-delete" class="btn-danger" disabled data-i18n="st.delete">Delete</button><span id="profile-status" role="status"></span></div>
 </fieldset>
-<div class="footer"><span id="feedback" role="status">Loading settings…</span><button class="primary" disabled data-i18n="st.save">Save</button></div>
 </form>
+</div>
+</section>
+</div>
 </section>
 <section id="settings" class="view" hidden>
 <div class="page-head"><div><h1 data-i18n="se.title">Settings</h1><p class="sub" data-i18n="se.sub">Interface language, theme, density and worker status.</p></div></div>

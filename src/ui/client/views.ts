@@ -70,13 +70,15 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
         if (lastRun.verdict) { statusDd.appendChild(document.createTextNode(' ')); statusDd.appendChild(verdictPill(lastRun.verdict)); }
       } else statusDd.appendChild(el('span', 'muted', t('pr.noRuns')));
       meta.append(el('dt', '', t('pr.status')), statusDd);
+      meta.append(el('dt', '', t('pr.gameGuide')), el('dd', '', t(detail?.gameGuide ? 'pr.guideReady' : 'pr.guideDraft')));
       meta.append(el('dt', '', t('pr.scenarios')), el('dd', 'mono', String(p.scenarioCount)));
       var builds = detail && detail.builds ? detail.builds : [];
       var latest = builds.length ? builds[builds.length - 1] : null;
       meta.append(el('dt', '', t('pr.builds')), el('dd', 'mono', latest ? latest.label + ' (v' + latest.version + ')' : '—'));
       card.appendChild(meta);
       var actions = el('div', 'project-actions');
-      actions.appendChild(projectAction(p.projectId, t('pr.analyze'), 'primary'));
+      actions.appendChild(projectAction(p.projectId, t('paper.new'), 'primary'));
+      actions.appendChild(paperButton(t('pr.guideEdit'), function () { goProjectGuide(p.projectId); }, 'btn-sm'));
       var buildInput = document.createElement('input');
       buildInput.type = 'file';
       buildInput.accept = '.zip';
@@ -120,7 +122,7 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
         if (!confirm(t('pr.archiveConfirm', { name: p.name }))) return;
         archive.disabled = true;
         api('/api/projects/' + encodeURIComponent(p.projectId), { method: 'DELETE' }).then(function () {
-          if (state.project && state.project.projectId === p.projectId) { state.project = null; resetAnalysis(); }
+          if (state.project && state.project.projectId === p.projectId) { state.project = null; }
           delete state.projectDetails[p.projectId];
           refreshProjects();
           loadRuns();
@@ -136,7 +138,7 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
         if (!confirm(t('pr.deleteConfirm', { name: p.name }))) return;
         del.disabled = true;
         api('/api/projects/' + encodeURIComponent(p.projectId) + '?mode=delete&confirm=' + encodeURIComponent(p.projectId), { method: 'DELETE' }).then(function () {
-          if (state.project && state.project.projectId === p.projectId) { state.project = null; resetAnalysis(); }
+          if (state.project && state.project.projectId === p.projectId) { state.project = null; }
           delete state.projectDetails[p.projectId];
           refreshProjects();
           loadRuns();
@@ -162,6 +164,99 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
       else location.hash = '#new';
     };
     return button;
+  }
+  var requestedGuideProject = null;
+  function goProjectGuide(projectId) {
+    if (state.view === 'projects') return openProjectGuide(projectId);
+    requestedGuideProject = projectId;
+    location.hash = '#projects';
+  }
+  function openProjectGuide(projectId) {
+    var content = openPaperDialog(t('pr.gameGuide'), function (body) {
+      body.appendChild(el('p', 'hint', t('paper.loading')));
+    });
+    var placeholder = content.firstChild;
+    var dialog = byId('paper-dialog');
+    function loadingHere() { return dialog.open && placeholder.parentNode === content; }
+    api('/api/projects/' + encodeURIComponent(projectId)).then(function (project) {
+      if (!loadingHere()) return;
+      var form = el('form', 'paper-stack');
+      var summary = el('textarea');
+      summary.name = 'gameGuide';
+      summary.rows = 9;
+      summary.maxLength = 4000;
+      summary.value = project.gameGuide || '';
+      summary.placeholder = t('pr.guidePlaceholder');
+      var status = el('span', 'hint');
+      status.setAttribute('role', 'status');
+      var save = el('button', 'primary', t('pr.guideSave'));
+      save.type = 'submit';
+      var actions = el('div', 'inline-actions');
+      var copy = paperButton(t('pr.guideCopy'), function () { copyText(t('pr.guidePrompt'), copy); });
+      copy.dataset.resetKey = 'pr.guideCopy';
+      actions.append(save, copy);
+      form.append(el('p', 'sub', project.name), el('p', 'hint', t('pr.guideHint')),
+        field('pr.gameGuide', summary), actions, status);
+      form.onsubmit = async function (event) {
+        event.preventDefault();
+        if (save.disabled) return;
+        save.disabled = true;
+        status.className = 'hint';
+        status.textContent = t('st.saving');
+        var submitted = summary.value.trim();
+        try {
+          var result = await api('/api/projects/' + encodeURIComponent(projectId) + '/game-guide', {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameGuide: submitted })
+          });
+          project.gameGuide = result.gameGuide;
+          state.projectDetails[projectId] = project;
+          if (state.project?.projectId === projectId) state.project.gameGuide = result.gameGuide;
+          renderProjects();
+          if (state.view === 'new') renderPlannerSummary();
+          if (form.isConnected) {
+            if (summary.value.trim() === submitted) summary.value = result.gameGuide || '';
+            status.textContent = t(result.gameGuide ? 'pr.guideSaved' : 'pr.guideDraft');
+          }
+        } catch (err) {
+          status.className = 'err'; status.textContent = localizeError(err);
+        } finally { save.disabled = false; }
+      };
+      if ((project.targets || []).some(function (target) { return target.type === 'static-dir'; })) {
+        var draftBox = el('div', 'form-block');
+        var draft = el('div', 'paper-stack');
+        var analyze = paperButton(t('pr.guideAnalyze'), async function () {
+          analyze.disabled = true;
+          var controller = new AbortController();
+          function stopDraft() { controller.abort(); }
+          dialog.addEventListener('close', stopDraft, { once: true });
+          draft.replaceChildren(el('p', 'hint', t('nw.analyzing')));
+          try {
+            var analysis = await api('/api/projects/' + encodeURIComponent(projectId) + '/analyze?guide=1', { ...paperJson({}), signal: controller.signal });
+            if (!form.isConnected) return;
+            if (typeof analysis.gameGuide !== 'string' || !analysis.gameGuide.trim()) throw new Error(t('pr.guideNoDraft'));
+            var preview = el('pre', 'guide-draft', analysis.gameGuide);
+            var use = paperButton(t('pr.guideUseDraft'), function () {
+              summary.value = analysis.gameGuide;
+              summary.focus();
+              status.textContent = t('pr.guideUnsaved');
+            });
+            draft.replaceChildren(preview, use);
+          } catch (err) { if (!controller.signal.aborted) draft.replaceChildren(el('p', 'err', localizeError(err))); }
+          finally {
+            dialog.removeEventListener('close', stopDraft);
+            analyze.disabled = !state.agentConfig?.helperProfileId;
+          }
+        });
+        analyze.disabled = !state.agentConfig?.helperProfileId;
+        draftBox.append(el('p', 'hint', t('pr.guideAnalyzeHint')), analyze);
+        if (analyze.disabled) draftBox.appendChild(paperLink(t('pr.guideHelperNeeded'), '#studio', 'text-action'));
+        draftBox.appendChild(draft);
+        form.appendChild(draftBox);
+      }
+      content.replaceChildren(form);
+    }).catch(function (err) {
+      if (loadingHere()) content.replaceChildren(el('p', 'err', localizeError(err)));
+    });
   }
   function refreshProjects() {
     var request = ++state.projectRequest;
@@ -190,7 +285,7 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
         if (has) error.hidden = true;
         if (state.view === 'dashboard') refreshDesk();
         if (state.view === 'new' && has && select.value) {
-          if (!state.project || state.project.projectId !== select.value || !state.analysisLoaded) loadProject(select.value);
+          if (!state.project || state.project.projectId !== select.value) loadProject(select.value);
         }
       });
     }).catch(function (err) {
@@ -289,7 +384,9 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
       clearUpload();
       addMsg.textContent = '';
       var banner = byId('project-success');
-      banner.replaceChildren(el('strong', '', t('pr.added') + result.projectId), projectAction(result.projectId, t('pr.openNew'), 'btn-sm'));
+      banner.replaceChildren(el('strong', '', t('pr.added') + result.projectId),
+        paperButton(t('pr.guideEdit'), function () { goProjectGuide(result.projectId); }, 'btn-sm'),
+        projectAction(result.projectId, t('pr.openNew'), 'btn-sm'));
       banner.hidden = false;
       if (!byId('projects').hidden) {
         banner.scrollIntoView({ block: 'center' });
@@ -300,78 +397,6 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
     finally { submit.disabled = false; }
   };
 
-  var analyze = byId('analyze');
-  var analyzeRefresh = byId('analyze-refresh');
-  var results = byId('analysis');
-  var logs = byId('logs-body');
-  var logBadge = byId('logs-status');
-  function logStatus(status) {
-    logBadge.textContent = status ? t('nw.logs' + status) : '';
-    logBadge.dataset.state = status || '';
-  }
-  function appendLog(time, message) {
-    if (logs.firstChild && logs.firstChild.classList && logs.firstChild.classList.contains('empty')) logs.textContent = '';
-    var line = el('div');
-    line.append(el('time', '', fmtTime(time)), document.createTextNode(String(message)));
-    logs.append(line);
-    logs.scrollTop = logs.scrollHeight;
-  }
-  async function streamAnalysis(projectId, signal, saved, forceRefresh) {
-    var replay = saved ? saved.logs.length : 0;
-    var resume = saved ? '&resume=' + encodeURIComponent(saved.startedAt) : '';
-    var refresh = forceRefresh ? '&refresh=1' : '';
-    var response = await fetch('/api/projects/' + encodeURIComponent(projectId) + '/analyze?stream=1' + resume + refresh, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: signal
-    });
-    if (saved && response.status === 409) {
-      var latest = await api('/api/projects/' + encodeURIComponent(projectId) + '/analysis', { signal: signal });
-      if (latest.found && latest.savedAt !== saved.savedAt) return latest;
-      throw new Error(t('err.streamClosed'));
-    }
-    if (!response.ok) {
-      var error = await response.json().catch(function () { return {}; });
-      var err = new Error(error.message || t('err.http', { status: response.status }));
-      err.code = error.error || '';
-      throw err;
-    }
-    var reader = response.body.getReader();
-    var decoder = new TextDecoder();
-    var buffer = '';
-    while (true) {
-      var chunk = await reader.read();
-      signal.throwIfAborted();
-      if (chunk.done) throw new Error(t('err.streamClosed'));
-      buffer += decoder.decode(chunk.value, { stream: true });
-      var frames = buffer.split(/\\r?\\n\\r?\\n/);
-      buffer = frames.pop();
-      for (var i = 0; i < frames.length; i++) {
-        var lines = frames[i].split(/\\r?\\n/);
-        var eventLine = lines.find(function (line) { return line.indexOf('event:') === 0; });
-        if (!eventLine) continue;
-        var data = JSON.parse(lines.filter(function (line) { return line.indexOf('data:') === 0; }).map(function (line) { return line.slice(5); }).join('\\n'));
-        var name = eventLine.slice(6).trim();
-        if (name === 'log') {
-          if (replay > 0) replay--;
-          else appendLog(data.time, data.message);
-        }
-        else if (name === 'error') { var e2 = new Error(data.message); e2.code = ''; throw e2; }
-        else if (name === 'result') return data;
-      }
-    }
-  }
-  function resetAnalysis() {
-    if (state.analysisRequest) { try { state.analysisRequest.abort(); } catch (e) {} }
-    state.analysisRequest = null;
-    state.analysisData = null;
-    state.analysisSaved = false;
-    state.analysisLoaded = false;
-    if (results) results.replaceChildren();
-    byId('analysis-logs').hidden = true;
-    if (logs) logs.replaceChildren(el('p', 'empty', t('nw.logsEmpty')));
-    logStatus('');
-    if (analyze) { analyze.disabled = !state.project; analyze.textContent = t('nw.analyze'); }
-    if (analyzeRefresh) { analyzeRefresh.disabled = !state.project; }
-  }
   function setMsg(text, isError) {
     var node = byId('form-msg');
     node.textContent = text || '';
@@ -423,7 +448,7 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
   }
   byId('qa-template').addEventListener('change', function (e) {
     var tpl = state.templates.find(function (x) { return x.id === e.target.value; });
-    if (tpl) byId('goal').value = tpl.goal;
+    byId('goal').value = tpl ? tpl.goal : '';
   });
   function applyScenarioDefaults(scenario) {
     if (!scenario) return;
@@ -438,7 +463,18 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
     return value ? Number(value) : undefined;
   }
   function updateBudget() {
-    var custom = byId('playtime').value === 'custom';
+    var explore = plan.mode === 'explore';
+    var duration = byId('playtime');
+    ['', '5'].forEach(function (value) {
+      var option = Array.from(duration.options).find(function (item) { return item.value === value; });
+      option.disabled = option.hidden = explore;
+    });
+    if (explore && (!duration.value || duration.value === '5')) duration.value = '15';
+    byId('duration-minutes').min = explore ? '15' : '1';
+    var label = byId('duration-label');
+    label.dataset.i18n = explore ? 'nw.aiMinutes' : 'nw.minutes';
+    label.textContent = t(label.dataset.i18n);
+    var custom = duration.value === 'custom';
     byId('custom-time').hidden = !custom;
     byId('duration-minutes').disabled = !custom;
     var box = byId('budget-summary');
@@ -458,135 +494,27 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
     });
     renderPlannerSummary();
   }
+  var plannerProjectRequest = 0;
   function loadProject(projectId) {
+    var request = ++plannerProjectRequest;
     try { sessionStorage.setItem('playtestProject', projectId); } catch (e) {}
     byId('start').disabled = true;
     byId('plans-open').disabled = true;
     byId('save-plan').disabled = true;
     setMsg('');
     state.project = null;
-    resetAnalysis();
     api('/api/projects/' + encodeURIComponent(projectId)).then(function (d) {
-      if (projectId !== byId('project').value) return;
+      if (request !== plannerProjectRequest || projectId !== byId('project').value) return;
       state.project = d;
-      resetAnalysis();
+      state.projectDetails[projectId] = d;
       fillProjectSelects(d, false);
-      var restore = state.analysisRequest = new AbortController();
-      api('/api/projects/' + encodeURIComponent(projectId) + '/analysis?meta=1', { signal: restore.signal }).then(function (saved) {
-        if (restore.signal.aborted || state.project !== d) return;
-        state.analysisLoaded = true;
-        if (saved.running) showAnalysisStream(saved);
-        else if (saved.found) renderAnalysis(d, saved, true);
-      }).catch(function (err) {
-        if (restore.signal.aborted || state.project !== d) return;
-        state.analysisLoaded = true;
-        setMsg(t('nw.savedLoadErr') + localizeError(err), true);
-      });
-      if (!getPaperScenario() && d.scenarios.length === 0) setMsg(t('nw.addScenario'), true);
-    }).catch(function (err) { setMsg(localizeError(err), true); });
+      if (!getPaperScenario() && !d.scenarios.length) setMsg(t('nw.addScenario'), true);
+    }).catch(function (err) { if (request === plannerProjectRequest) setMsg(localizeError(err), true); });
   }
   function field(labelKey, control) {
     var wrap = el('label');
     wrap.append(el('span', '', t(labelKey)), control);
     return wrap;
-  }
-  function renderAnalysis(project, data, saved) {
-    state.analysisData = data;
-    state.analysisSaved = !!saved;
-    results.replaceChildren();
-    if (saved) {
-      var cacheTag = (data.cached || data.cacheState === 'hit') ? ' · ' + t('nw.cacheHit') : (data.cacheState && data.cacheState !== 'missing' ? ' · ' + t('nw.cacheStale') + ' (' + data.cacheState + ')' : '');
-      results.append(el('small', 'hint', t('nw.savedAnalysis') + ' · ' + data.engine + ' · ' + fmtDate(data.savedAt) + cacheTag));
-    } else if (data.cached) {
-      results.append(el('small', 'hint', t('nw.cacheHit')));
-    }
-    var analysis = data.analysis;
-    var overview = el('article', 'block');
-    var image = document.createElement('img');
-    image.src = data.screenshotDataUrl;
-    image.alt = project.name;
-    overview.append(image, el('span', 'pill', analysis.genre), el('p', '', analysis.summary),
-      el('small', 'hint', t('nw.controls') + ': ' + ((analysis.controls || []).join(' · ') || t('nw.unknown'))));
-    results.append(el('h2', '', t('nw.overview')), overview, el('h2', '', t('nw.proposals')));
-    var scenarios = (project.scenarios || []).filter(function (s) { return s.targetId === project.targets[0].id; });
-    var scenario = scenarios.find(function (s) { return s.mode === 'explore'; }) || scenarios[0];
-    if (!scenario) results.append(el('p', 'err', t('nw.noScenario')));
-    else if (scenario.mode !== 'explore') results.append(el('p', 'hint', t('nw.noExplore')));
-    (analysis.proposals || []).forEach(function (proposal, index) {
-      var card = el('article', 'block proposal-card');
-      var head = el('div', 'proposal-head');
-      head.append(el('span', 'pill', '#' + (index + 1)), el('span', 'pill', proposal.focus || ''));
-      var title = document.createElement('input');
-      title.type = 'text';
-      title.value = proposal.title || '';
-      title.maxLength = 200;
-      var focus = document.createElement('input');
-      focus.type = 'text';
-      focus.value = proposal.focus || '';
-      focus.maxLength = 120;
-      var desc = document.createElement('textarea');
-      desc.rows = 2;
-      desc.value = proposal.description || '';
-      var goal = document.createElement('textarea');
-      goal.rows = 3;
-      goal.maxLength = 16000;
-      goal.value = proposal.goal || '';
-      var prof = document.createElement('select');
-      prof.add(new Option(t('nw.deviceDesktop'), 'desktop'));
-      prof.add(new Option(t('nw.deviceMobile'), 'mobile-portrait'));
-      prof.value = proposal.profile === 'mobile-portrait' ? 'mobile-portrait' : 'desktop';
-      card.append(head, field('nw.proposalTitle', title), field('nw.proposalDesc', desc),
-        field('nw.proposalGoal', goal), field('nw.proposalFocus', focus), field('nw.device', prof));
-      var run = el('button', 'primary', t('nw.runThis'));
-      run.type = 'button';
-      run.disabled = !scenario;
-      run.onclick = function () {
-        if (!scenario) return;
-        var body = { projectId: project.projectId, scenarioId: scenario.id, profileId: prof.value };
-        var g = goal.value.trim() ? goal.value : proposal.goal;
-        if (g) body.goal = g;
-        startRun(body);
-      };
-      card.appendChild(run);
-      results.append(card);
-    });
-  }
-  analyze.onclick = function () { showAnalysisStream(null, false); };
-  if (analyzeRefresh) analyzeRefresh.onclick = function () { showAnalysisStream(null, true); };
-  async function showAnalysisStream(saved, forceRefresh) {
-    if (!state.project) return;
-    if (state.analysisRequest) { try { state.analysisRequest.abort(); } catch (e) {} }
-    var request = state.analysisRequest = new AbortController();
-    byId('analysis-logs').hidden = false;
-    logs.replaceChildren();
-    if (saved) saved.logs.forEach(function (line) { appendLog(line.time, line.message); });
-    logStatus('Live');
-    var project = state.project;
-    var language = state.lang;
-    analyze.disabled = true;
-    if (analyzeRefresh) analyzeRefresh.disabled = true;
-    analyze.textContent = t('nw.analyzing');
-    results.replaceChildren();
-    state.analysisData = null;
-    try {
-      var data = await streamAnalysis(project.projectId, request.signal, saved, forceRefresh === true);
-      if (request.signal.aborted) return;
-      logStatus('Done');
-      if (project !== state.project || language !== state.lang) return;
-      state.analysisLoaded = true;
-      renderAnalysis(project, data, false);
-    } catch (err) {
-      if (request.signal.aborted) return;
-      logStatus('Error');
-      appendLog(Date.now(), localizeError(err));
-      if (project === state.project) results.replaceChildren(el('p', 'err', localizeError(err)));
-    } finally {
-      if (!request.signal.aborted && project === state.project) {
-        analyze.disabled = false;
-        if (analyzeRefresh) analyzeRefresh.disabled = false;
-        analyze.textContent = t('nw.analyze');
-      }
-    }
   }
   byId('project').addEventListener('change', function (e) { loadProject(e.target.value); });
   byId('scenario').addEventListener('change', function () {
@@ -603,7 +531,7 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
     e.preventDefault();
     var body = plannerBody(), saved = plan.saved;
     if (!body) return;
-    var matchesSaved = saved && ['scenarioId', 'profileIds', 'presetId', 'goal', 'durationMinutes', 'buildVersion'].every(function (key) {
+    var matchesSaved = saved && ['scenarioId', 'profileIds', 'presetId', 'goal', 'extraInstruction', 'durationMinutes', 'buildVersion'].every(function (key) {
       return JSON.stringify(body[key]) === JSON.stringify(saved.config[key]);
     });
     startRun(body, matchesSaved ? saved : null);
@@ -1206,229 +1134,6 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
     copyText(state.pageFindings.findings.map(findingMarkdown).join('\\n\\n---\\n\\n'), byId('findings-copy'));
   };
 
-  var agent = byId('agent');
-  var fields = agent.elements;
-  var feedback = byId('feedback');
-  function providerChanged() {
-    var offline = fields.provider.value === 'fake' || fields.provider.value === 'omp';
-    byId('provider-fields').hidden = offline;
-    var needsApi = !offline && fields.analysisEngine.value !== 'omp';
-    fields.baseUrl.required = fields.model.required = needsApi;
-    byId('provider-fields').querySelectorAll('input, select').forEach(function (input) { input.disabled = offline; });
-  }
-  function slugId(value, prefix) {
-    var base = String(value || '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
-    return base || prefix + '-' + Date.now().toString(36);
-  }
-  function renderAgentSelectors(config) {
-    var connSel = byId('connection-select'), profSel = byId('profile-select');
-    if (!connSel || !profSel) return;
-    var conns = config.connections || [], profiles = config.modelProfiles || [];
-    connSel.replaceChildren(new Option(t('st.none'), ''));
-    conns.forEach(function (c) { connSel.add(new Option((c.name || c.id) + ' · ' + (c.baseUrl || ''), c.id)); });
-    if (config.activeConnectionId) connSel.value = config.activeConnectionId;
-    profSel.replaceChildren(new Option(t('st.none'), ''));
-    profiles.forEach(function (p) { profSel.add(new Option((p.name || p.id) + ' · ' + (p.model || p.provider), p.id)); });
-    if (config.activeProfileId) profSel.value = config.activeProfileId;
-  }
-  function agentBody(extra) {
-    var cfg = state.agentConfig || {};
-    var body = {
-      language: state.lang, provider: fields.provider.value, baseUrl: fields.baseUrl.value, model: fields.model.value,
-      apiKey: fields.apiKey.value, allowExternalModel: fields.allowExternalModel.checked,
-      timeoutMs: runtimeSettings.timeoutMs, maxRetries: runtimeSettings.maxRetries,
-      contextSize: fields.contextSize.value === '' ? null : fields.contextSize.valueAsNumber,
-      inputPrice: fields.inputPrice.value === '' ? null : fields.inputPrice.valueAsNumber,
-      outputPrice: fields.outputPrice.value === '' ? null : fields.outputPrice.valueAsNumber,
-      cacheReadPrice: fields.cacheReadPrice.value === '' ? null : fields.cacheReadPrice.valueAsNumber,
-      analysisEngine: fields.analysisEngine.value || 'api'
-    };
-    if (cfg.connections) body.connections = cfg.connections;
-    if (cfg.modelProfiles) body.modelProfiles = cfg.modelProfiles;
-    if (cfg.activeConnectionId) body.activeConnectionId = cfg.activeConnectionId;
-    if (cfg.activeProfileId) body.activeProfileId = cfg.activeProfileId;
-    if (extra) Object.keys(extra).forEach(function (key) { body[key] = extra[key]; });
-    return body;
-  }
-  byId('connection-select').onchange = function (e) {
-    var c = ((state.agentConfig && state.agentConfig.connections) || []).find(function (x) { return x.id === e.target.value; });
-    if (!c) return;
-    fields.baseUrl.value = c.baseUrl || '';
-    fields.allowExternalModel.checked = !!c.allowExternalModel;
-    byId('connection-name').value = c.name || '';
-  };
-  byId('profile-select').onchange = function (e) {
-    var p = ((state.agentConfig && state.agentConfig.modelProfiles) || []).find(function (x) { return x.id === e.target.value; });
-    if (!p) return;
-    byId('profile-name').value = p.name || '';
-    fields.provider.value = p.provider || 'openai-compat';
-    fields.model.value = p.model || '';
-    fields.analysisEngine.value = p.analysisEngine || 'api';
-    fields.contextSize.value = p.contextSize ?? '';
-    fields.inputPrice.value = p.inputPrice ?? '';
-    fields.outputPrice.value = p.outputPrice ?? '';
-    fields.cacheReadPrice.value = p.cacheReadPrice ?? '';
-    byId('connection-select').value = p.connectionId || '';
-    providerChanged();
-  };
-  byId('connection-save').onclick = async function () {
-    if (!fields.baseUrl.reportValidity()) return;
-    var cfg = state.agentConfig || {};
-    var id = byId('connection-select').value || slugId(byId('connection-name').value || fields.baseUrl.value, 'conn');
-    var conn = { id: id, name: byId('connection-name').value.trim() || id, baseUrl: fields.baseUrl.value,
-      allowExternalModel: fields.allowExternalModel.checked };
-    if (fields.apiKey.value.trim()) conn.apiKey = fields.apiKey.value;
-    var conns = (cfg.connections || []).filter(function (c) { return c.id !== id; }).concat([conn]);
-    try {
-      var res = await api('/api/agent-config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(agentBody({ connections: conns, activeConnectionId: id })) });
-      state.agentConfig = res;
-      fields.apiKey.value = '';
-      fields.apiKey.placeholder = res.hasApiKey ? res.apiKeyMasked : t('st.optional');
-      renderAgentSelectors(res);
-      byId('connection-status').textContent = t('st.savedConnection');
-    } catch (err) { byId('connection-status').textContent = localizeError(err); }
-  };
-  byId('connection-delete').onclick = async function () {
-    var id = byId('connection-select').value;
-    if (!id) return;
-    var cfg = state.agentConfig || {};
-    var conns = (cfg.connections || []).filter(function (c) { return c.id !== id; });
-    try {
-      var res = await api('/api/agent-config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(agentBody({ connections: conns, activeConnectionId: cfg.activeConnectionId === id ? null : cfg.activeConnectionId })) });
-      state.agentConfig = res;
-      renderAgentSelectors(res);
-      byId('connection-name').value = '';
-    } catch (err) { byId('connection-status').textContent = localizeError(err); }
-  };
-  byId('profile-save').onclick = async function () {
-    var cfg = state.agentConfig || {};
-    var name = byId('profile-name').value.trim() || fields.model.value.trim() || fields.provider.value;
-    var id = byId('profile-select').value || slugId(name, 'profile');
-    var profile = {
-      id: id, name: name, provider: fields.provider.value, model: fields.model.value.trim(),
-      analysisEngine: fields.analysisEngine.value || 'api',
-      contextSize: fields.contextSize.value === '' ? null : fields.contextSize.valueAsNumber,
-      inputPrice: fields.inputPrice.value === '' ? null : fields.inputPrice.valueAsNumber,
-      outputPrice: fields.outputPrice.value === '' ? null : fields.outputPrice.valueAsNumber,
-      cacheReadPrice: fields.cacheReadPrice.value === '' ? null : fields.cacheReadPrice.valueAsNumber
-    };
-    profile.connectionId = byId('connection-select').value || null;
-    var profiles = (cfg.modelProfiles || []).filter(function (p) { return p.id !== id; }).concat([profile]);
-    try {
-      var res = await api('/api/agent-config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(agentBody({ modelProfiles: profiles, activeProfileId: id })) });
-      state.agentConfig = res;
-      renderAgentSelectors(res);
-      byId('profile-status').textContent = t('st.savedProfile');
-    } catch (err) { byId('profile-status').textContent = localizeError(err); }
-  };
-  byId('profile-delete').onclick = async function () {
-    var id = byId('profile-select').value;
-    if (!id) return;
-    var cfg = state.agentConfig || {};
-    var profiles = (cfg.modelProfiles || []).filter(function (p) { return p.id !== id; });
-    try {
-      var res = await api('/api/agent-config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(agentBody({ modelProfiles: profiles, activeProfileId: cfg.activeProfileId === id ? null : cfg.activeProfileId })) });
-      state.agentConfig = res;
-      renderAgentSelectors(res);
-      byId('profile-name').value = '';
-    } catch (err) { byId('profile-status').textContent = localizeError(err); }
-  };
-  var runtimeSettings = {};
-  var fetchModels = byId('fetch-models');
-  var modelStatus = byId('model-status');
-  var selector = byId('models');
-  function resetModels() {
-    modelStatus.textContent = '';
-    selector.replaceChildren(new Option(t('st.enterManual'), ''));
-    byId('model-list').hidden = true;
-  }
-  fields.baseUrl.oninput = function () {
-    fields.allowExternalModel.checked = /^https:/i.test(fields.baseUrl.value);
-    fields.apiKey.placeholder = t('st.optional');
-    resetModels();
-  };
-  fields.apiKey.oninput = fields.allowExternalModel.onchange = resetModels;
-  fields.model.oninput = function () { selector.value = ''; };
-  fetchModels.onclick = async function () {
-    if (!fields.baseUrl.reportValidity()) return;
-    resetModels();
-    var group = agent.querySelector('fieldset');
-    var save = agent.querySelector('.primary');
-    group.disabled = save.disabled = true;
-    modelStatus.className = '';
-    modelStatus.textContent = t('st.connecting');
-    try {
-      var data = await api('/api/agent-config/models', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ baseUrl: fields.baseUrl.value, apiKey: fields.apiKey.value,
-          allowExternalModel: fields.allowExternalModel.checked })
-      });
-      var models = data.models || [];
-      for (var i = 0; i < models.length; i++) selector.add(new Option(models[i].id, models[i].id));
-      byId('model-list').hidden = !models.length;
-      modelStatus.textContent = t('st.connected') + models.length + (models.length === 1 ? t('st.modelOne') : t('st.models'));
-      selector.onchange = function () {
-        var model = models[selector.selectedIndex - 1];
-        if (!model) return fields.model.focus();
-        fields.model.value = model.id;
-        fields.contextSize.value = model.contextLength ?? '';
-        fields.inputPrice.value = model.inputPrice ?? '';
-        fields.outputPrice.value = model.outputPrice ?? '';
-        fields.cacheReadPrice.value = model.cacheReadPrice ?? '';
-      };
-    } catch (err) {
-      modelStatus.className = 'err';
-      modelStatus.textContent = localizeError(err);
-    } finally {
-      group.disabled = save.disabled = false;
-    }
-  };
-  fields.provider.onchange = providerChanged;
-  fields.analysisEngine.onchange = providerChanged;
-  agent.oninput = function () { feedback.textContent = ''; };
-  async function syncAgent(body) {
-    var group = agent.querySelector('fieldset');
-    var save = agent.querySelector('.primary');
-    group.disabled = save.disabled = true;
-    feedback.className = '';
-    feedback.textContent = body ? t('st.saving') : t('st.loading');
-    try {
-      var config = await api('/api/agent-config', body ? {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-      } : undefined);
-      if (state.lang !== config.language) {
-        setLanguageLocal(config.language);
-        try { localStorage.setItem('gqa.lang', config.language); } catch (e) {}
-        applyI18n();
-      }
-      runtimeSettings = { timeoutMs: config.timeoutMs, maxRetries: config.maxRetries };
-      ['provider', 'analysisEngine', 'baseUrl', 'model', 'contextSize', 'inputPrice', 'outputPrice', 'cacheReadPrice'].forEach(function (key) {
-        fields[key].value = config[key] ?? '';
-      });
-      fields.allowExternalModel.checked = !!config.allowExternalModel;
-      fields.apiKey.value = '';
-      fields.apiKey.placeholder = config.hasApiKey ? config.apiKeyMasked : t('st.optional');
-      state.agentConfig = config;
-      renderAgentSelectors(config);
-      if (state.view === 'new') renderPlanner();
-      providerChanged();
-      feedback.textContent = body ? t('st.saved') : '';
-      group.disabled = save.disabled = false;
-    } catch (err) {
-      feedback.className = 'err';
-      feedback.textContent = localizeError(err);
-      group.disabled = save.disabled = false;
-    }
-  }
-  agent.onsubmit = function (event) {
-    event.preventDefault();
-    syncAgent(agentBody());
-  };
-
   async function saveLanguage(value) {
     var previous = state.lang;
     if (value === previous) return;
@@ -1439,7 +1144,6 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ language: value })
       });
       try { localStorage.setItem('gqa.lang', value); } catch (e) {}
-      resetAnalysis();
       applyI18n();
     } catch (err) {
       setLanguageLocal(previous);
@@ -1494,6 +1198,8 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
     });
   }
   function navigate() {
+    var dialog = byId('paper-dialog');
+    if (dialog.open) dialog.close();
     var hash = location.hash.slice(1);
     var route = hash.split('/');
     var runId = route[0] === 'run' ? decodeURIComponent(route[1] || '') : '';
@@ -1522,6 +1228,11 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
       if (state.source) { state.source.close(); state.source = null; }
       state.selected = null;
       if (view === 'projects' || view === 'new' || view === 'dashboard') refreshProjects();
+      if (view === 'projects' && requestedGuideProject) {
+        var guideProject = requestedGuideProject;
+        requestedGuideProject = null;
+        openProjectGuide(guideProject);
+      }
       if (view === 'dashboard') { if (desk.payload) renderDesk(); else deskEmpty('paper.loading', false); refreshDesk(); }
       if (view === 'new') loadQaTemplates();
       if (view === 'studio') syncAgent();
@@ -1558,7 +1269,7 @@ export const JS_VIEWS = `  var scalePreset = ${scalePreset.toString()};
     setLanguageLocal(savedLang || 'en');
     applyI18n();
     navigate();
-    syncAgent();
+    if (state.view !== 'studio') syncAgent();
     loadHealth();
     loadRuns();
     loadQaTemplates();
