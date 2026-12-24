@@ -134,26 +134,21 @@ export class ExplorePolicy implements PlayPolicy {
       );
 
       if (stuckState.stuck) {
-        if (stuckState.recovery === "alternative_input") {
-          recoveryHint =
-            "RECOVERY: Recent actions caused no visual change. Do NOT repeat the same click, drag, or wait. Try a completely different piece, direction, or an on-screen control (Undo, Replay, Reset, or Close).";
-        } else if (stuckState.recovery === "reload") {
+        this.forceFullFrame = true;
+        if (stuckState.recovery === "reload") {
           return {
             plan: [{ spec: { kind: "reload" }, description: "stuck recovery: reload" }],
-            note: `stuck:${stuckState.reason}`,
-            source: "explore",
-            modelUsage: { modelCalls: 0 },
-          };
-        } else {
-          return {
-            plan: [],
-            done: true,
             stuck: true,
             note: `stuck:${stuckState.reason}`,
             source: "explore",
             modelUsage: { modelCalls: 0 },
           };
         }
+        // Keep the hint short enough to survive the shared provider's compact
+        // memory serialization. Never terminate solely on a perceptual hash.
+        recoveryHint = stuckState.recovery === "alternative_input"
+          ? "RECOVERY: No visual progress. Try a different piece, direction, or visible control. Do not repeat failed inputs."
+          : "RECOVERY: Still stalled. Re-evaluate the full board, try Undo/Reset if visible, or another mechanic. Keep testing, not done.";
       }
     }
 
@@ -297,7 +292,7 @@ export class ExplorePolicy implements PlayPolicy {
 
     const lowConfidence =
       typeof decision.confidence === "number" && decision.confidence < 0.25;
-    if (plan.length === 0 && !decision.done) {
+    if (plan.length === 0 && (!decision.done || recoveryHint)) {
       // Low-confidence wait fallbacks are not trustworthy enough to surface findings.
       const findings = lowConfidence ? baseFindings : [...baseFindings, ...proposedFindings];
       return {
@@ -311,6 +306,7 @@ export class ExplorePolicy implements PlayPolicy {
           rejected.length > 0 ? rejected.join(",") : decision.note ?? "empty_plan_fallback",
         ),
         source: "explore",
+        ...(recoveryHint ? { stuck: true } : {}),
         confidence: decision.confidence,
         ...(findings.length > 0 ? { findings } : {}),
         modelUsage: usage,
@@ -323,6 +319,7 @@ export class ExplorePolicy implements PlayPolicy {
         plan: plan.slice(0, 1),
         note: withLimitationNote(decision.note ?? "low_confidence_single_step"),
         source: "explore",
+        ...(recoveryHint ? { stuck: true } : {}),
         confidence: decision.confidence,
         ...(baseFindings.length > 0 ? { findings: baseFindings } : {}),
         modelUsage: usage,
@@ -332,7 +329,8 @@ export class ExplorePolicy implements PlayPolicy {
     const findings = [...baseFindings, ...proposedFindings];
     return {
       plan,
-      done: decision.done === true && plan.length === 0,
+      done: decision.done === true && plan.length === 0 && !recoveryHint,
+      ...(recoveryHint ? { stuck: true } : {}),
       note: withLimitationNote(rejected.length > 0 ? rejected.join(",") : decision.note),
       source: "explore",
       confidence: decision.confidence,

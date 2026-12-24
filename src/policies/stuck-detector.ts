@@ -1,7 +1,7 @@
 import { hammingDistance } from "../evidence/screenshots.js";
 
 export type StuckReason = "no_visual_change" | "action_loop";
-export type StuckRecovery = "alternative_input" | "reload" | "give_up";
+export type StuckRecovery = "alternative_input" | "reload" | "replan";
 
 export interface StuckObservation {
   visualHash: string | null;
@@ -27,7 +27,7 @@ export interface StuckDetectorOptions {
 /**
  * Perceptual-hash based stuck detector. Uses the viewport-masked hash so
  * animated timer/header bands do not defeat the check. Recovery ladder:
- * alternative input -> reload (if allowed) -> give up (blocked/inconclusive).
+ * alternative input -> reload (if allowed) -> keep replanning within the run budget.
  */
 export class StuckDetector {
   private readonly noChangeThreshold: number;
@@ -99,8 +99,8 @@ export class StuckDetector {
 
     let recovery: StuckRecovery;
     if (this.recoveryStage === 0) recovery = "alternative_input";
-    else if (this.recoveryStage === 1) recovery = allowReload ? "reload" : "give_up";
-    else recovery = "give_up";
+    else if (this.recoveryStage === 1) recovery = allowReload ? "reload" : "replan";
+    else recovery = "replan";
     this.recoveryStage++;
     this.noChangeCount = 0;
     this.loopCount = 0;
