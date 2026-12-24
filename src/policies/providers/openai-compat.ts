@@ -144,7 +144,7 @@ function compactMemoryForPrompt(memory: BoundedObservationContext["memory"]): Re
   if (screen) out["currentScreen"] = screen;
   const entries = [
     ["knownControls", recentText(memory.knownControls, 5, 80, 160)],
-    ["recentDecisions", recentText(memory.lastSteps, 20, 200, state ? 2800 : 1450)],
+    ["recentDecisions", recentText(memory.lastSteps, 20, 200, state ? 2800 : 1400)],
     ["failedActions", recentText(memory.failedMoves, 10, 160, state ? 1200 : 500)],
     ["findings", recentText(memory.findings.map(String), 10, 200, state ? 900 : 350)],
     ["observedEffects", recentText(memory.observedEffects, 5, 110, 250)],
