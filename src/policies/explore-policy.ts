@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { ActionSpecSchema, actionSignature, type ActionSpec } from "../contracts/action.js";
 import type { ObservationMode } from "../contracts/manifest.js";
 import { safeJoin } from "../security/paths.js";
-import { evidenceWebpToJpeg } from "../evidence/screenshots.js";
+import { evidenceWebpToJpeg, pngToModelJpeg } from "../evidence/screenshots.js";
 import { StuckDetector } from "./stuck-detector.js";
 import type {
   PlannedAction,
@@ -84,16 +84,19 @@ export class ExplorePolicy implements PlayPolicy {
   }
 
   private readScreenshotDataUrl(ctx: PolicyContext, preferFull: boolean): string | null {
-    // Default: readable model-sized JPEG derived from the same frame as the
-    // archived evidence. On explicit fallback, use the full-resolution frame.
-    if (preferFull && typeof ctx.fullFrameDataUrl === "string" && ctx.fullFrameDataUrl.length > 0) {
-      return ctx.fullFrameDataUrl;
+    // Native-size JPEG is the default. Recovery uses a higher-quality JPEG
+    // from the SAME capture, never eagerly serializing the full PNG.
+    if (preferFull) {
+      const recovery = ctx.recoveryFrameDataUrl?.();
+      if (recovery && recovery.length <= this.screenshotMaxBytes) return recovery;
     }
     if (typeof ctx.currentFrameDataUrl === "string" && ctx.currentFrameDataUrl.length > 0) {
       return ctx.currentFrameDataUrl;
     }
-    if (typeof ctx.fullFrameDataUrl === "string" && ctx.fullFrameDataUrl.length > 0) {
-      return ctx.fullFrameDataUrl;
+    if (typeof ctx.fullFrameDataUrl === "string" && ctx.fullFrameDataUrl.startsWith("data:image/png;base64,") &&
+        ctx.fullFrameDataUrl.length <= Math.ceil(this.screenshotMaxBytes * 4 / 3) + 64) {
+      const jpeg = pngToModelJpeg(Buffer.from(ctx.fullFrameDataUrl.slice("data:image/png;base64,".length), "base64"));
+      if (jpeg && jpeg.byteLength * 4 / 3 + 64 <= this.screenshotMaxBytes) return `data:image/jpeg;base64,${jpeg.toString("base64")}`;
     }
     const rel =
       ctx.observation.fullPngRelPath ??
@@ -106,10 +109,10 @@ export class ExplorePolicy implements PlayPolicy {
       if (stat.size > this.screenshotMaxBytes) return null;
       const extension = rel.toLowerCase();
       const stored = fs.readFileSync(full);
-      const data = extension.endsWith(".webp") ? evidenceWebpToJpeg(stored) : stored;
-      if (!data || data.byteLength > this.screenshotMaxBytes) return null;
-      const mime = extension.endsWith(".png") ? "image/png" : "image/jpeg";
-      return `data:${mime};base64,${data.toString("base64")}`;
+      const data = extension.endsWith(".webp") ? evidenceWebpToJpeg(stored)
+        : extension.endsWith(".png") ? pngToModelJpeg(stored, preferFull ? 92 : 85) : stored;
+      if (!data || data.byteLength * 4 / 3 + 64 > this.screenshotMaxBytes) return null;
+      return `data:image/jpeg;base64,${data.toString("base64")}`;
     } catch {
       return null;
     }
@@ -208,7 +211,7 @@ export class ExplorePolicy implements PlayPolicy {
           .slice(-6)
           .map((v) => v.slice(0, 180)),
         findings: ctx.memory.findings.slice(-5).map((v) => String(v).slice(0, 180)),
-        learnedMechanics: ctx.memory.learnedMechanics?.slice(0, 700),
+        learnedMechanics: ctx.memory.learnedMechanics?.slice(0, 1300),
         levelStrategy: ctx.memory.levelStrategy?.slice(0, 700),
         levelProgress: ctx.memory.levelProgress?.slice(0, 700),
         failedMoves: ctx.memory.failedMoves?.slice(-5).map((v) => v.slice(0, 140)),

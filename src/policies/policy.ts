@@ -105,7 +105,9 @@ export interface PolicyContext {
   observationMode?: ObservationMode;
   /** Ephemeral model-sized current frame data URL (present even when disk dedup dropped the frame). */
   currentFrameDataUrl?: string | null;
-  /** Ephemeral full-resolution fallback frame data URL (used only on explicit fallback). */
+  /** Lazily encode a higher-quality JPEG from the current native-size frame. */
+  recoveryFrameDataUrl?: () => string | null;
+  /** Legacy in-memory fallback, when supplied by an older caller. */
   fullFrameDataUrl?: string | null;
   /** Global model budget gate forwarded to providers. */
   modelBudget?: ModelBudgetGate;
