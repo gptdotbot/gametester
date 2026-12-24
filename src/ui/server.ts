@@ -806,9 +806,20 @@ const StartRunBody = z
     /** Multiple profiles in one batch (e.g. ["desktop","mobile-portrait"]). */
     profileIds: z.array(z.string().min(1)).min(1).max(4).optional(),
     presetId: z.string().min(1).optional(),
+    buildVersion: z.number().int().positive().optional(),
     idempotencyKey: z.string().min(1).max(128).optional(),
   })
   .strict();
+
+function runBuildInfo(service: PlaytestService, runId: string) {
+  const snapshot = service.store.getRunSnapshot(runId);
+  return {
+    buildDigest: snapshot?.buildDigest ?? null,
+    buildVersion: snapshot?.buildVersion ?? null,
+    buildLabel: snapshot?.buildLabel ?? null,
+    testPlan: snapshot?.testPlan ?? null,
+  };
+}
 
 const SECURITY_HEADERS: Record<string, string> = {
   "X-Content-Type-Options": "nosniff",
@@ -1383,7 +1394,11 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
       if (segments[1] === "batches" && segments[2]) {
         const batchId = segments[2];
         if (segments.length === 3 && method === "GET") {
-          sendJson(res, 200, service.getBatchSummary(batchId));
+          const summary = service.getBatchSummary(batchId);
+          sendJson(res, 200, {
+            ...summary,
+            runs: summary.runs.map((run) => ({ ...run, ...runBuildInfo(service, run.runId) })),
+          });
           return;
         }
         if (segments.length === 4 && segments[3] === "rerun-failed" && method === "POST") {
@@ -1392,6 +1407,28 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
         }
         if (segments.length === 4 && segments[3] === "report" && method === "GET") {
           sendJson(res, 200, service.exportBatchMarkdown(batchId));
+          return;
+        }
+        if (segments.length === 4 && segments[3] === "archive" && method === "GET") {
+          const summary = service.getBatchSummary(batchId);
+          if (summary.running || summary.queued) {
+            throw new UiHttpError(409, "batch_active", "Finish or cancel all batch runs before exporting");
+          }
+          const files = [];
+          for (const run of summary.runs) files.push(await service.exportReport(run.runId));
+          const archive = new ZipArchive({ store: true });
+          archive.on("error", err => res.destroy(err));
+          archive.on("warning", err => res.destroy(err));
+          archive.append(service.exportBatchMarkdown(batchId).markdown, { name: "batch-report.md" });
+          for (const file of files) archive.file(file.zipPath, { name: `runs/${safeFilename(file.runId)}.zip` });
+          res.writeHead(200, {
+            ...SECURITY_HEADERS,
+            "Content-Type": "application/zip",
+            "Content-Disposition": `attachment; filename="${safeFilename(batchId)}.zip"`,
+          });
+          archive.pipe(res);
+          res.on("close", () => { if (!res.writableFinished) archive.abort(); });
+          await archive.finalize().catch(err => res.destroy(err));
           return;
         }
       }
@@ -1426,9 +1463,19 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
       }
 
       if (segments[1] === "plans" && segments[2] && segments.length === 4 && segments[3] === "run" && method === "POST") {
-        const result = service.runTestPlan(segments[2]);
+        const body = req.headers["transfer-encoding"] || Number(req.headers["content-length"] ?? 0)
+          ? z.object({ idempotencyKey: z.string().min(1).max(128).optional(), version: z.number().int().positive().optional() })
+              .strict().parse(await readJsonBody(req))
+          : {};
+        const plan = service.getTestPlan(segments[2]);
+        if (body.version !== undefined && body.version !== plan.version) {
+          throw new UiHttpError(409, "conflict", "This plan has changed. Load the latest version before queuing it.");
+        }
+        const result = service.runTestPlan(segments[2], { idempotencyKey: body.idempotencyKey });
         sendJson(res, result.created ? 201 : 200, {
           batchId: result.batchId,
+          created: result.created,
+          run: result.runs[0],
           runs: result.runs,
           planVersion: result.planVersion,
           workflow: result.workflow,
@@ -1450,6 +1497,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
             const limit = parseIntegerParam(url.searchParams.get("limit"), 50, 1, 200);
             const runs = service.store.listRuns({ limit }).map((run) => ({
               ...run,
+              ...runBuildInfo(service, run.runId),
               findingsCount: service.store.countFindings(run.runId),
               artifactCount: service.store.listArtifacts(run.runId).length,
             }));
@@ -1466,6 +1514,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
               profileId: body.profileId,
               profileIds: body.profileIds,
               presetId: body.presetId,
+              buildVersion: body.buildVersion,
               idempotencyKey: body.idempotencyKey ?? null,
             });
             sendJson(res, result.created ? 201 : 200, {
@@ -1503,7 +1552,11 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
             const snap = service.store.getRunSnapshot(runId);
             if (mode === "resume" && snap) {
               const project = service.loadProject(prev.projectId).parsed.manifest;
-              const currentTarget = project.targets.find((target) => target.id === snap.target.id);
+              const registeredTarget = project.targets.find((target) => target.id === snap.target.id);
+              const build = snap.buildVersion !== undefined && registeredTarget?.id === project.targets[0]?.id
+                ? service.listBuilds(prev.projectId).find(entry => entry.version === snap.buildVersion) : undefined;
+              const currentTarget = registeredTarget?.type === "static-dir" && build
+                ? { ...registeredTarget, dir: build.dir, entry: build.entry } : registeredTarget;
               let currentDigest: string | null = null;
               if (currentTarget?.type === "static-dir") {
                 currentDigest = computeBuildManifest(path.resolve(currentTarget.dir)).digest;
@@ -1530,7 +1583,8 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
               goal: nextGoal,
               durationMinutes,
               resumeFromRunId: mode === "resume" ? prev.runId : undefined,
-            });
+              buildVersion: mode === "resume" ? snap?.buildVersion : undefined,
+            }, mode === "resume" ? { testPlan: snap?.testPlan } : {});
             recordRunLineage(service.dataDir, started.run.runId, prev.runId, mode);
             sendJson(res, 201, {
               run: started.run,
