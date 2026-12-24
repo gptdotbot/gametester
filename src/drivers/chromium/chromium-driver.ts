@@ -18,6 +18,7 @@ import { evaluateEgress } from "../../security/egress.js";
 import { sanitizeForLog, redactUrl } from "../../security/redaction.js";
 import { sanitizeUntrustedText } from "../../security/policy.js";
 import { ScreenshotManager } from "../../evidence/screenshots.js";
+import { writeFileAtomic } from "../../util/atomic-file.js";
 import type { BrowserDriver, ObserveOptions } from "../driver.js";
 import { TargetUnreachableError, UnsafeNavigationError } from "../driver.js";
 import { normalizeToCss, viewportBox, type CssPoint } from "./coordinates.js";
@@ -145,6 +146,8 @@ export class ChromiumDriver implements BrowserDriver {
   private latestObservationId: string | null = null;
   private perfTimer: NodeJS.Timeout | null = null;
   private storageTimer: NodeJS.Timeout | null = null;
+  private storageCheckpoint: Promise<void> | null = null;
+  private storageFinalization: Promise<void> | null = null;
   private replayClockPaused = false;
   private perfLast: PerfSamplePayload | null = null;
   private starting = false;
@@ -431,9 +434,11 @@ export class ChromiumDriver implements BrowserDriver {
     this.desktop = new DesktopInput(page);
 
     if (this.options.runDir) {
-      const storagePath = path.join(this.options.runDir, "storage-state.json");
       this.storageTimer = setInterval(() => {
-        void this.context?.storageState({ path: storagePath }).catch(() => {});
+        if (this.storageCheckpoint || this.storageFinalization) return;
+        this.storageCheckpoint = this.saveStorageState().catch(() => {}).finally(() => {
+          this.storageCheckpoint = null;
+        });
       }, 30_000);
       this.storageTimer.unref?.();
     }
@@ -675,8 +680,16 @@ export class ChromiumDriver implements BrowserDriver {
   /** Pause the replay virtual clock at the current fake time (baseline = initial observation). */
   async pauseReplayClock(): Promise<void> {
     if (!this.options.replayVirtualClock || !this.page || this.replayClockPaused) return;
-    const now = await this.page.evaluate(() => Date.now());
-    await this.page.clock.pauseAt(now);
+    const now = await this.currentReplayClockMs();
+    try {
+      await this.page.clock.pauseAt(now);
+    } catch (err) {
+      // Between reading Date.now() and the pause RPC, a running mock clock
+      // can advance past the sample. Playwright pauses it before rejecting
+      // that stale timestamp. Retry once at its now-paused current time.
+      if (!(err instanceof Error) || !err.message.includes("Cannot fast-forward to the past")) throw err;
+      await this.page.clock.pauseAt(await this.currentReplayClockMs());
+    }
     this.replayClockPaused = true;
   }
 
@@ -777,25 +790,42 @@ export class ChromiumDriver implements BrowserDriver {
     }
   }
 
+  private async saveStorageState(finalSignal?: AbortSignal): Promise<void> {
+    const context = this.context;
+    if (!context || !this.options.runDir) return;
+    const storage = await context.storageState();
+    // An in-flight periodic checkpoint must not overwrite the final snapshot.
+    // Likewise, an expired final capture must not write after terminal status.
+    if (finalSignal ? finalSignal.aborted : this.storageFinalization !== null) return;
+    writeFileAtomic(path.join(this.options.runDir, "storage-state.json"), JSON.stringify(storage));
+  }
+
+  /** Persist resumable state before the runner publishes terminal status. */
+  finalizeStorage(): Promise<void> {
+    if (this.storageFinalization) return this.storageFinalization;
+    if (this.storageTimer) {
+      clearInterval(this.storageTimer);
+      this.storageTimer = null;
+    }
+    const signal = AbortSignal.timeout(5000);
+    this.storageFinalization = (async () => {
+      await raceAbort(this.storageCheckpoint ?? Promise.resolve(), signal);
+      await raceAbort(this.releaseInputs().catch(() => {}), signal);
+      await raceAbort(this.saveStorageState(signal), signal);
+    })();
+    return this.storageFinalization;
+  }
+
   async close(): Promise<void> {
     if (this.perfTimer) {
       clearInterval(this.perfTimer);
       this.perfTimer = null;
     }
-    if (this.storageTimer) {
-      clearInterval(this.storageTimer);
-      this.storageTimer = null;
-    }
-    await this.releaseInputs().catch(() => {});
+    // Direct driver consumers still get a final snapshot. The runner already
+    // awaited this same operation; do not recapture or rewrite after terminal.
+    await this.finalizeStorage().catch(() => {});
     const context = this.context;
     const browser = this.browser;
-    if (context && this.options.runDir) {
-      try {
-        await context.storageState({ path: path.join(this.options.runDir, "storage-state.json") });
-      } catch {
-        /* ignore storageState errors during shutdown */
-      }
-    }
     this.page = null;
     this.context = null;
     this.browser = null;
