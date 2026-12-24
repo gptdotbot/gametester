@@ -150,7 +150,7 @@ function isLocalModelEndpoint(raw: string): boolean {
  * credentials are resolved against the frozen identity only. Any missing
  * credential/consent/config fails explicitly instead of switching providers.
  */
-function buildProvider(
+export function buildProvider(
   frozen: FrozenModelConfig,
   dataDir: string,
   maxCostUsd: number | undefined,
@@ -229,7 +229,7 @@ function buildProvider(
           cwd: dataDir,
           env: ompEnv,
           model,
-          thinkingLevel: frozen.thinkingLevel ?? undefined,
+          thinkingLevel: frozen.thinkingLevel === "none" ? "off" : frozen.thinkingLevel ?? undefined,
         }),
         cleanup,
       };
@@ -254,6 +254,7 @@ function buildProvider(
     language: frozen.language,
     baseUrl: frozen.baseUrl,
     model: frozen.model,
+    thinkingLevel: frozen.thinkingLevel,
     apiKey: apiKey || undefined,
     allowExternalModel: frozen.allowExternalModel || frozen.externalTransferConsent,
     timeoutMs: frozen.timeoutMs,
@@ -273,10 +274,12 @@ function buildPolicy(
   steps: RouteStep[],
   provider: ModelProvider | null,
   sessionBoundaries: readonly number[] = [],
+  helper?: ModelProvider,
 ): PlayPolicy {
   if (provider) {
     return new ExplorePolicy({
       provider,
+      helper,
       observationMode: scenario.observationMode,
     });
   }
@@ -397,6 +400,20 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
   );
 
   const frozen = frozenConfigFromSnapshot(snapshot.manifest, snapshot.modelConfig);
+  const frozenHelper = snapshot.helperModelConfig ?? null;
+  const modelRoles: NonNullable<ReportMetrics["modelRoles"]> = {
+    primary: {
+      model: frozen.model || null, provider: frozen.provider,
+      thinkingLevel: frozen.thinkingLevel ?? "default",
+      calls: 0, attempts: 0, durationMs: 0, promptTokens: 0, completionTokens: 0,
+    },
+    ...(frozenHelper ? { helper: {
+      model: frozenHelper.model || null, provider: frozenHelper.provider,
+      thinkingLevel: frozenHelper.thinkingLevel ?? "default",
+      calls: 0, attempts: 0, durationMs: 0, promptTokens: 0, completionTokens: 0,
+    } } : {}),
+    escalations: {},
+  };
   const frozenPrices: ModelPrices = {
     inputPrice: frozen.inputPrice,
     outputPrice: frozen.outputPrice,
@@ -660,6 +677,8 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
   let resolvedTarget: ResolvedTarget | null = null;
   let policy: PlayPolicy | null = null;
   let activeProvider: ModelProvider | null = null;
+  let helperProvider: ModelProvider | null = null;
+  let helperCleanup: () => void = () => {};
   let providerCleanup: () => void = () => {};
   let policyError: string | null = null;
   let goalVerification: GoalVerification = "not_configured";
@@ -1081,7 +1100,35 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       activeProvider = built?.provider ?? null;
       providerCleanup = built?.cleanup ?? (() => {});
       const provider = built?.provider ?? null;
-      policy = buildPolicy(scenario, resolvedSteps, provider, snapshot.routeSessionBoundaries ?? []);
+      const helperAdapter: ModelProvider | undefined = provider && frozenHelper ? {
+        name: frozenHelper.provider,
+        wantsImage: frozenHelper.provider !== "fake",
+        // No second process/connection until the first escalation. Resolve
+        // the independent credential against its own frozen consent then.
+        decide: async (context, signal) => {
+          const attemptsBefore = budget.counts.attemptCount;
+          try {
+            if (!helperProvider) {
+              const builtHelper = buildProvider(frozenHelper, dataDir, preset.maxCostUsd);
+              helperProvider = builtHelper.provider;
+              helperCleanup = builtHelper.cleanup;
+            }
+            return await helperProvider.decide(context, signal);
+          } catch (err) {
+            if (signal?.aborted || isAbortError(err) ||
+                err instanceof ProviderError && ["budget_exhausted", "cost_limit", "time_limit", "aborted"].includes(err.code)) throw err;
+            if (!(err instanceof ProviderError || err instanceof FrozenConfigError)) throw err;
+            // A missing/revoked advisory provider does not block the primary,
+            // but its failure and any admitted attempts remain observable.
+            return {
+              plan: [], advisoryError: err.code,
+              usage: { modelCalls: budget.counts.attemptCount > attemptsBefore ? 1 : 0,
+                costUsd: null, budgetSettled: durableCost },
+            };
+          }
+        },
+      } : undefined;
+      policy = buildPolicy(scenario, resolvedSteps, provider, snapshot.routeSessionBoundaries ?? [], helperAdapter);
       providerName = provider?.fixtureProvider ? "fake (CI fixture provider; not a real model)" : provider?.name ?? null;
     } catch (err) {
       policyError = err instanceof FrozenConfigError
@@ -1100,7 +1147,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       target: resolvedTarget,
       runDir,
       quotaBytes: preset.maxArtifactBytes,
-      captureModelFrame: scenario.mode === "explore" && activeProvider?.wantsImage === true,
+      captureModelFrame: scenario.mode === "explore" && policy.wantsImage === true,
       perfSampling: preset.perfSampling,
       perfSampleIntervalMs: preset.perfSampleIntervalMs,
       headless: input.headless ?? true,
@@ -1236,6 +1283,8 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
           },
         },
         projectAnalysisSummary: scenario.observationMode === "visual-only" ? undefined : projectAnalysisSummary,
+        gameGuide: snapshot.gameGuide,
+        extraInstruction: snapshot.extraInstruction,
       };
 
       const decideStarted = performance.now();
@@ -1285,7 +1334,28 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       }
 
       const modelCalls = decision.modelUsage?.modelCalls ?? 0;
+      if (modelCalls === 0 && decision.modelRole === "helper") {
+        const reason = decision.escalationReason;
+        if (reason) modelRoles.escalations[reason] = (modelRoles.escalations[reason] ?? 0) + 1;
+        timeline.append({
+          type: "model.decision", role: "helper", modelCalls: 0, attempts: 0,
+          durationMs: Math.max(0, Math.round(performance.now() - decideStarted)),
+          outcome: decision.decisionOutcome, escalationReason: reason, helperError: decision.helperError,
+        });
+      }
       if (modelCalls > 0) {
+        const role = decision.modelRole ?? "primary";
+        const roleUsage = role === "helper" ? modelRoles.helper! : modelRoles.primary;
+        const durationMs = Math.max(0, Math.round(performance.now() - decideStarted));
+        const attempts = Math.max(0, budget.counts.attemptCount - budgetBeforeDecide.attemptCount);
+        roleUsage.calls += modelCalls;
+        roleUsage.attempts += attempts;
+        roleUsage.durationMs += durationMs;
+        roleUsage.promptTokens += decision.modelUsage?.promptTokens ?? 0;
+        roleUsage.completionTokens += decision.modelUsage?.completionTokens ?? 0;
+        if (decision.escalationReason) {
+          modelRoles.escalations[decision.escalationReason] = (modelRoles.escalations[decision.escalationReason] ?? 0) + 1;
+        }
         budget.recordDecision(modelCalls);
         const u = decision.modelUsage;
         if (u?.promptTokens) modelTokens.prompt += u.promptTokens;
@@ -1293,7 +1363,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         if (u?.cacheReadTokens) modelTokens.cacheRead += u.cacheReadTokens;
         let callCost: number | null;
         let kind: "actual" | "estimate" | "unknown" | "zero";
-        if (activeProvider?.fixtureProvider) {
+        if ((role === "helper" ? helperProvider : activeProvider)?.fixtureProvider) {
           callCost = 0;
           kind = "zero";
         } else if (typeof u?.costUsd === "number" && Number.isFinite(u.costUsd)) {
@@ -1306,7 +1376,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
               completionTokens: u?.completionTokens,
               cacheReadTokens: u?.cacheReadTokens,
             },
-            frozenPrices,
+            role === "helper" && frozenHelper ? frozenHelper : frozenPrices,
           );
           if (computed === null) {
             callCost = null;
@@ -1337,9 +1407,14 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         }
         timeline.append({
           type: "model.decision",
-          durationMs: Math.max(0, Math.round(performance.now() - decideStarted)),
+          durationMs,
           modelCalls,
-          attempts: Math.max(0, budget.counts.attemptCount - budgetBeforeDecide.attemptCount),
+          attempts,
+          role,
+          ...(decision.decisionOutcome ? { outcome: decision.decisionOutcome } : {}),
+          ...(decision.escalationReason ? { escalationReason: decision.escalationReason } : {}),
+          ...(decision.helperError ? { helperError: decision.helperError } : {}),
+          ...(decision.confidence !== undefined ? { confidence: decision.confidence } : {}),
           ...(u?.promptTokens !== undefined ? { promptTokens: u.promptTokens } : {}),
           ...(u?.completionTokens !== undefined ? { completionTokens: u.completionTokens } : {}),
           ...(u?.inputBytes !== undefined ? { inputBytes: u.inputBytes } : {}),
@@ -1351,6 +1426,14 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
 
       if (decision.stuck && !stuckObservationId) {
         stuckObservationId = currentObs.observationId;
+      }
+      if (decision.advisoryOnly) {
+        // No input from the helper. The primary observes the current screen,
+        // not the frame used by a slow advisory request.
+        currentObs = await driver.observe(undefined, abortController.signal);
+        recordObservation(currentObs);
+        drainTelemetry();
+        continue;
       }
       if (decision.done) {
         stopReason = "goal_completed";
@@ -2239,6 +2322,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       findingsByClass,
       perf: summarizePerf(perfSamples),
       modelProvider: providerName,
+      ...(scenario.mode === "explore" ? { modelRoles, gameGuideApplied: Boolean(snapshot.gameGuide) } : {}),
       modelTokens: (() => {
         const budgetCost = budget.snapshot();
         const balance = durableCost ? store.costLedger.read(runId) : null;
@@ -2293,6 +2377,7 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
         source: frozen.source,
         language: frozen.language,
         externalTransferConsent: frozen.externalTransferConsent,
+        thinkingLevel: frozen.thinkingLevel ?? "default",
       },
     };
     finalMetrics = metrics;
@@ -2448,6 +2533,11 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
     if (providerToDispose?.dispose) {
       await withTimeout(Promise.resolve(providerToDispose.dispose()).catch(() => {}), 5000);
     }
+    const helperToDispose = helperProvider as ModelProvider | null;
+    if (helperToDispose?.dispose) {
+      await withTimeout(Promise.resolve(helperToDispose.dispose()).catch(() => {}), 5000);
+    }
+    try { helperCleanup(); } catch { /* best effort temp credential dir cleanup */ }
     try {
       providerCleanup();
     } catch {
