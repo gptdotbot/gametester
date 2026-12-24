@@ -61,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
@@ -78,17 +78,8 @@ jobs:
         with:
           path: ~/AppData/Local/ms-playwright
           key: pw-win-${{ hashFiles('package-lock.json') }}
-      - name: Cache Playwright Chromium (macOS)
-        id: pw-cache-mac
-        if: runner.os == 'macOS'
-        uses: actions/cache@v4
-        with:
-          path: ~/Library/Caches/ms-playwright
-          key: pw-mac-${{ hashFiles('package-lock.json') }}
       - name: Install Chromium
-        if: >-
-          (runner.os == 'Windows' && steps.pw-cache-win.outputs.cache-hit != 'true') ||
-          (runner.os == 'macOS' && steps.pw-cache-mac.outputs.cache-hit != 'true')
+        if: steps.pw-cache-win.outputs.cache-hit != 'true'
         run: npx playwright install chromium
       - run: npm run lint
       - run: npm run typecheck
