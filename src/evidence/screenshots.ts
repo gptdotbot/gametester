@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { createRequire } from "node:module";
 import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
 import { safeJoin } from "../security/paths.js";
@@ -127,12 +128,13 @@ export function pixelSampleFromPng(png: PNG): Uint8Array {
   return downsampleGray(gray, png.width, png.height, 32, 32);
 }
 
-/** Downscale RGBA PNG to an optimized JPEG thumbnail (max width 540, quality 52 by default). */
-export function encodeThumbnail(
-  png: PNG,
-  maxWidth = 540,
-  quality = 52,
-): { buffer: Buffer; width: number; height: number } {
+interface ThumbnailPixels {
+  data: Buffer;
+  width: number;
+  height: number;
+}
+
+function resizeThumbnail(png: PNG, maxWidth: number): ThumbnailPixels {
   const scale = Math.min(1, maxWidth / png.width);
   const tw = Math.max(1, Math.round(png.width * scale));
   const th = Math.max(1, Math.round(png.height * scale));
@@ -163,8 +165,83 @@ export function encodeThumbnail(
       out[o + 3] = 255;
     }
   }
-  const encoded = jpeg.encode({ data: out, width: tw, height: th }, quality);
-  return { buffer: Buffer.from(encoded.data), width: tw, height: th };
+  return { data: out, width: tw, height: th };
+}
+
+/** Downscale RGBA PNG to JPEG (the model frame and legacy evidence fallback). */
+export function encodeThumbnail(
+  png: PNG,
+  maxWidth = 540,
+  quality = 52,
+): { buffer: Buffer; width: number; height: number } {
+  const pixels = resizeThumbnail(png, maxWidth);
+  const encoded = jpeg.encode(pixels, quality);
+  return { buffer: Buffer.from(encoded.data), width: pixels.width, height: pixels.height };
+}
+
+export interface EvidenceThumbnail {
+  buffer: Buffer;
+  width: number;
+  height: number;
+  extension: "webp" | "jpg";
+}
+
+const require = createRequire(import.meta.url);
+let webpTransformer: typeof import("@napi-rs/image").Transformer | null | undefined;
+
+function getWebpTransformer(): typeof import("@napi-rs/image").Transformer {
+  // Load the optional native binary lazily; an unavailable platform build
+  // must not stop the runner or replace the model's existing JPEG encoder.
+  if (webpTransformer === undefined) {
+    try {
+      webpTransformer = (require("@napi-rs/image") as typeof import("@napi-rs/image")).Transformer;
+    } catch {
+      webpTransformer = null;
+    }
+  }
+  if (!webpTransformer) throw new Error("WebP codec unavailable");
+  return webpTransformer;
+}
+
+function encodeWebp(pixels: ThumbnailPixels): Buffer {
+  return getWebpTransformer().fromRgbaPixels(pixels.data, pixels.width, pixels.height).webpSync(65);
+}
+
+function isWebp(buffer: Buffer): boolean {
+  return buffer.byteLength >= 12 && buffer.toString("ascii", 0, 4) === "RIFF" &&
+    buffer.toString("ascii", 8, 12) === "WEBP" && buffer.readUInt32LE(4) + 8 === buffer.byteLength;
+}
+
+/** Only for a missing ephemeral model frame: convert historical/current disk WebP to JPEG. */
+export function evidenceWebpToJpeg(buffer: Buffer): Buffer | null {
+  if (!isWebp(buffer)) return null;
+  try {
+    const Transformer = getWebpTransformer();
+    const image = new Transformer(buffer);
+    const { width, height } = image.metadataSync();
+    // Historical CDP thumbnails could be full-viewport sized. Bound the
+    // decoded dimensions to the existing screenshot/profile maximum.
+    if (width < 1 || height < 1 || width > 4096 || height > 4096) return null;
+    return image.jpegSync(68);
+  } catch {
+    return null;
+  }
+}
+
+/** Save the same 540px RGBA thumbnail as WebP; degrade to the historic JPEG. */
+export function encodeEvidenceThumbnail(
+  png: PNG,
+  encode: (pixels: ThumbnailPixels) => Buffer = encodeWebp,
+): EvidenceThumbnail {
+  const pixels = resizeThumbnail(png, 540);
+  const { width, height } = pixels;
+  try {
+    const buffer = encode(pixels);
+    if (!isWebp(buffer)) throw new Error("Invalid WebP output");
+    return { buffer, width, height, extension: "webp" };
+  } catch {
+    return { buffer: Buffer.from(jpeg.encode(pixels, 52).data), width, height, extension: "jpg" };
+  }
 }
 
 function sha256(buf: Buffer): string {
@@ -187,6 +264,7 @@ export class ScreenshotManager {
     private readonly runDir: string,
     private readonly quotaBytes: number,
     private readonly dedupThreshold = 2,
+    private readonly thumbnailEncoder: (png: PNG) => EvidenceThumbnail = encodeEvidenceThumbnail,
   ) {
     this.artifactsDir = path.join(runDir, "artifacts");
     fs.mkdirSync(this.artifactsDir, { recursive: true });
@@ -198,7 +276,6 @@ export class ScreenshotManager {
       observationId: string;
       seq: number;
       critical?: boolean;
-      webpBuffer?: Buffer;
       /** Encode a model-sized JPEG from this same decoded frame (max width 960). */
       includeModelFrame?: boolean;
       modelFrameMaxWidth?: number;
@@ -250,9 +327,9 @@ export class ScreenshotManager {
     }
 
     const base = `obs_${String(opts.seq).padStart(6, "0")}`;
-    const useWebp = opts.webpBuffer !== undefined && opts.webpBuffer.byteLength > 0;
-    const thumbBuf = useWebp ? opts.webpBuffer! : encodeThumbnail(png).buffer;
-    const thumbRel = useWebp ? `artifacts/${base}_thumb.webp` : `artifacts/${base}_thumb.jpg`;
+    const encodedThumb = this.thumbnailEncoder(png);
+    const thumbBuf = encodedThumb.buffer;
+    const thumbRel = `artifacts/${base}_thumb.${encodedThumb.extension}`;
     const fullRel = `artifacts/${base}_full.png`;
     const fullBytes = critical ? pngBuffer.byteLength : 0;
     const needed = thumbBuf.byteLength + fullBytes;
