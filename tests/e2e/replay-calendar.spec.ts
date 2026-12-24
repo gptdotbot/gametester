@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { ChromiumDriver } from "../../src/drivers/chromium/chromium-driver.js";
 import { PlaytestService } from "../../src/runner/service.js";
 import { startWorker } from "../../src/runner/worker.js";
-import { removeDir, tempDir, waitForTerminal } from "../helpers.js";
+import { registerSample, removeDir, tempDir, waitForTerminal } from "../helpers.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) removeDir(dir); });
@@ -43,6 +44,24 @@ it("preserves calendar rollover and restores the recorded time at a session relo
   }));
   const service = new PlaytestService({ dataDir: dir });
   const worker = startWorker({ dataDir: dir, pollMs: 40 });
+  // Make the consumer/terminal race deterministic without delaying the storage
+  // checkpoint itself: hold browser cleanup until after the terminal run is read.
+  const cleanup = Promise.withResolvers<void>();
+  const originalClose = ChromiumDriver.prototype.close;
+  const close = vi.spyOn(ChromiumDriver.prototype, "close").mockImplementation(async function (this: ChromiumDriver) {
+    await cleanup.promise;
+    return originalClose.call(this);
+  });
+  const originalPause = ChromiumDriver.prototype.pauseReplayClock;
+  const pause = vi.spyOn(ChromiumDriver.prototype, "pauseReplayClock").mockImplementationOnce(async function (this: ChromiumDriver) {
+    const originalRead = this.currentReplayClockMs.bind(this);
+    const read = vi.spyOn(this, "currentReplayClockMs").mockImplementationOnce(async () => (await originalRead()) - 1000);
+    try {
+      await originalPause.call(this);
+    } finally {
+      read.mockRestore();
+    }
+  });
   try {
     service.registerProject(manifest);
     const run = service.startRun({ projectId: "calendar", scenarioId: "replay" }).run;
@@ -54,7 +73,33 @@ it("preserves calendar rollover and restores the recorded time at a session relo
     const days = storage.origins[0].localStorage.find((entry: { name: string }) => entry.name === "days");
     expect(JSON.parse(days.value)).toEqual([24, 25]);
   } finally {
+    cleanup.resolve();
     await worker.stop();
+    close.mockRestore();
+    pause.mockRestore();
     service.close();
   }
 }, 60000);
+
+it("reports a failed final storage checkpoint without claiming a clean pass", async () => {
+  const dir = tempDir("gqa-storage-checkpoint-");
+  dirs.push(dir);
+  const service = new PlaytestService({ dataDir: dir });
+  const worker = startWorker({ dataDir: dir, pollMs: 40 });
+  const checkpoint = vi.spyOn(ChromiumDriver.prototype, "finalizeStorage").mockRejectedValue(new Error("checkpoint unavailable"));
+  try {
+    registerSample(service);
+    const run = service.startRun({ projectId: "fixtures", scenarioId: "dom-menu-smoke" }).run;
+    const result = await waitForTerminal(service, run.runId, 45000);
+    expect(result).toMatchObject({
+      state: "completed", stopReason: "goal_completed", goalVerification: "verified_pass", verdict: "partial",
+    });
+    expect(service.listFindings(run.runId).findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ class: "environment_limited", title: "Final resume storage checkpoint unavailable" }),
+    ]));
+  } finally {
+    await worker.stop();
+    checkpoint.mockRestore();
+    service.close();
+  }
+});

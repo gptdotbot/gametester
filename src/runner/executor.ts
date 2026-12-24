@@ -2057,6 +2057,31 @@ export async function executeRun(input: ExecuteRunInput): Promise<ExecuteRunResu
       );
     }
 
+    // Resume is available as soon as terminal status is published. Checkpoint
+    // browser progress while the context is still alive, before publishing that
+    // status. Browser teardown remains bounded and separate from report export.
+    if (finalDriver && execObs) {
+      try {
+        await finalDriver.finalizeStorage();
+      } catch {
+        if (verdict === "passed") verdict = "partial";
+        findings.push({
+          findingId: newFindingId(),
+          runId,
+          class: "environment_limited",
+          severity: "P2",
+          confidence: "high",
+          category: "environment",
+          title: "Final resume storage checkpoint unavailable",
+          description: "Browser storage could not be checkpointed before finalization. The last saved checkpoint, if any, may not reflect the final game state.",
+          evidenceIds: [execObs.observationId],
+          reproduction: `scenario=${scenario.id}`,
+          validationNote: null,
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
+
     // Append run.stopped and finalize timeline.
     let finalizedTimeline: FinalizedTimeline | null = null;
     try {
