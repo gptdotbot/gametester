@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { OmpThinkingLevels } from "../contracts/thinking.js";
+import { ApiThinkingLevels, OmpThinkingLevels } from "../contracts/thinking.js";
 import {
   AgentConfig,
   type AgentConfigValue,
@@ -250,8 +250,10 @@ export function saveAgentConfig(file: string, dataDir: string, body: unknown): A
   }
   for (const profile of profiles ?? []) {
     const level = profile.thinkingLevel;
-    if (level && level !== "default" && (profile.provider === "fake" ||
-      !(profile.provider === "omp" ? OmpThinkingLevels : profile.thinkingLevels ?? []).includes(level))) {
+    const allowedLevels = profile.provider === "omp"
+      ? OmpThinkingLevels
+      : (profile.thinkingLevels && profile.thinkingLevels.length ? profile.thinkingLevels : ApiThinkingLevels);
+    if (level && level !== "default" && (profile.provider === "fake" || !allowedLevels.includes(level))) {
       throw new AgentConfigError("invalid_config", `Profile "${profile.id}" does not support thinking level "${level}".`);
     }
   }
