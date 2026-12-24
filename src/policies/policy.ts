@@ -89,6 +89,12 @@ export interface PolicyDecision {
   confidence?: number;
   findings?: ProposedFinding[];
   modelUsage?: ModelUsage;
+  modelRole?: "primary" | "helper";
+  escalationReason?: string;
+  decisionOutcome?: "action" | "invalid_output" | "low_confidence" | "empty_plan" | "wait" | "done" | "advice" | "no_advice" | "helper_error";
+  helperError?: string;
+  /** An advisory model turn is accounted for but never dispatches browser input. */
+  advisoryOnly?: boolean;
 }
 
 export interface PolicyContext {
@@ -112,6 +118,8 @@ export interface PolicyContext {
   /** Global model budget gate forwarded to providers. */
   modelBudget?: ModelBudgetGate;
   projectAnalysisSummary?: string;
+  gameGuide?: string | null;
+  extraInstruction?: string | null;
 }
 
 export interface PlayPolicy {
