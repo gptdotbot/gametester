@@ -50,6 +50,7 @@ export const JS_COMPONENTS = `  function lifecyclePill(s) { return el('span', 'p
     renderProjects();
     renderReports();
     renderCrumbs();
+    if (state.view === 'dashboard') renderDesk();
     if (state.project) {
       fillProjectSelects(state.project, true);
       if (state.analysisData) renderAnalysis(state.project, state.analysisData, state.analysisSaved);
@@ -129,6 +130,7 @@ export const JS_COMPONENTS = `  function lifecyclePill(s) { return el('span', 'p
       renderRuns();
       renderActive();
       renderReports();
+      if (state.view === 'dashboard') refreshDesk();
       if (state.view === 'projects') renderProjects();
       if (state.view === 'findings') refreshFindingsRuns();
     }).catch(function () {

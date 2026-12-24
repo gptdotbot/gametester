@@ -20,6 +20,7 @@ import {
   type RouteStartState,
   type RouteStep,
   type RouteSessionClock,
+  type Target,
 } from "../contracts/manifest.js";
 import type { FrozenModelConfig, RunSnapshot } from "../contracts/snapshot.js";
 import {
@@ -73,6 +74,8 @@ export interface StartRunInput {
   /** Run the same scenario on several profiles under one batchId (e.g. desktop + mobile). */
   profileIds?: string[];
   presetId?: string;
+  /** A recorded version for the project’s primary static target. */
+  buildVersion?: number;
   idempotencyKey?: string | null;
   resumeFromRunId?: string;
 }
@@ -393,6 +396,8 @@ export class PlaytestService {
         preset: s.preset,
         goal: s.goal ?? null,
         allowReload: s.allowReload,
+        routeConfigured: Boolean(s.route || s.steps?.length),
+        terminalCheckConfigured: Boolean(s.terminalPostcondition),
       })),
       profiles: [...profiles.values()],
       presets: [...presets.values()],
@@ -417,7 +422,7 @@ export class PlaytestService {
     throw new InvalidInputError("Either projectId or manifestPath is required");
   }
 
-  startRun(input: StartRunInput, opts: { requireLiveWorker?: boolean } = {}): StartRunResult {
+  startRun(input: StartRunInput, opts: { requireLiveWorker?: boolean; testPlan?: RunSnapshot["testPlan"] } = {}): StartRunResult {
     const result = this.startRunBatch(input, opts);
     return { run: result.runs[0]!, batchId: result.batchId, created: result.created };
   }
@@ -429,6 +434,7 @@ export class PlaytestService {
       /** Internal provenance-preserving options for reruns of an existing frozen lineage. */
       frozenModelConfig?: FrozenModelConfig;
       frozenAnalysisCacheKey?: string | null;
+      testPlan?: RunSnapshot["testPlan"];
     } = {},
   ): StartRunBatchResult {
     if (opts.requireLiveWorker && !this.store.hasLiveWorker()) {
@@ -442,8 +448,21 @@ export class PlaytestService {
     }
     const scenario = original && input.goal !== undefined ? { ...original, goal: input.goal } : original;
     if (!scenario) throw new UnknownTargetError(`Unknown scenario: ${input.scenarioId}`);
-    const target = parsed.targets.get(scenario.targetId);
-    if (!target) throw new UnknownTargetError(`Unknown target: ${scenario.targetId}`);
+    const configuredTarget = parsed.targets.get(scenario.targetId);
+    if (!configuredTarget) throw new UnknownTargetError(`Unknown target: ${scenario.targetId}`);
+    const builds = this.listBuilds(manifest.projectId);
+    const versionedTarget = configuredTarget.type === "static-dir" && configuredTarget.id === manifest.targets[0]?.id;
+    const selectedBuild = versionedTarget
+      ? input.buildVersion === undefined
+        ? builds[builds.length - 1]
+        : builds.find((b) => b.version === input.buildVersion)
+      : undefined;
+    if (input.buildVersion !== undefined && !selectedBuild) {
+      throw new InvalidInputError(`Build version ${input.buildVersion} is unavailable for scenario ${scenario.id}`);
+    }
+    const target: Target = input.buildVersion !== undefined && selectedBuild && configuredTarget.type === "static-dir"
+      ? { ...configuredTarget, dir: selectedBuild.dir, entry: selectedBuild.entry }
+      : configuredTarget;
     const presetId = input.presetId ?? scenario.preset;
     const requestedProfileIds = input.profileIds && input.profileIds.length > 0
       ? [...new Set(input.profileIds)]
@@ -530,8 +549,9 @@ export class PlaytestService {
       buildDigest = computeBuildManifest(dir).digest;
     }
 
-    const builds = this.listBuilds(manifest.projectId);
-    const latestBuild = builds.length > 0 ? builds[builds.length - 1] : undefined;
+    if (input.buildVersion !== undefined && buildDigest !== selectedBuild?.digest) {
+      throw new ConflictError("Selected build content has changed; import it as a new build");
+    }
     const createdAt = new Date().toISOString();
     // Freeze the effective model/provider/pricing/consent selection once, at
     // enqueue time. Later Agent Studio edits must not change queued runs.
@@ -548,6 +568,7 @@ export class PlaytestService {
     let analysisCacheKey = opts.frozenAnalysisCacheKey !== undefined
       ? opts.frozenAnalysisCacheKey
       : analysisCache.entry &&
+          (input.buildVersion === undefined || analysisCache.entry.identity.contentDigest === buildDigest) &&
           evaluateAnalysisCache(analysisCache.entry, analysisCache.entry.key, Date.now(), analysisCache.corrupt) === "hit"
         ? analysisCache.entry.key
         : null;
@@ -574,7 +595,9 @@ export class PlaytestService {
         routeHash,
         permissions: { allowReload: scenario.allowReload },
         buildDigest,
-        ...(latestBuild ? { buildVersion: latestBuild.version, buildLabel: latestBuild.label } : {}),
+        ...(selectedBuild && buildDigest === selectedBuild.digest
+          ? { buildVersion: selectedBuild.version, buildLabel: selectedBuild.label } : {}),
+        ...(opts.testPlan ? { testPlan: opts.testPlan } : {}),
         ...(input.resumeFromRunId ? { resumeFromRunId: input.resumeFromRunId } : {}),
         modelConfig,
         analysisCacheKey,
@@ -600,6 +623,7 @@ export class PlaytestService {
         routeStartState,
         routeSessionBoundaries,
         routeSessionClocks,
+        ...(input.buildVersion !== undefined ? { buildVersion: input.buildVersion, buildDigest } : {}),
         profile,
         preset,
         permissions: { allowReload: scenario.allowReload },
@@ -1248,6 +1272,7 @@ export class PlaytestService {
       presetId?: string;
       goal?: string;
       durationMinutes?: number;
+      buildVersion?: number;
     };
     if (!cfg.scenarioId || typeof cfg.scenarioId !== "string") {
       throw new InvalidInputError(`Test plan ${planId} is missing config.scenarioId`);
@@ -1260,9 +1285,10 @@ export class PlaytestService {
         presetId: typeof cfg.presetId === "string" ? cfg.presetId : undefined,
         goal: typeof cfg.goal === "string" ? cfg.goal : undefined,
         durationMinutes: typeof cfg.durationMinutes === "number" ? cfg.durationMinutes : undefined,
+        buildVersion: cfg.buildVersion,
         idempotencyKey: opts.idempotencyKey,
       },
-      { requireLiveWorker: opts.requireLiveWorker },
+      { requireLiveWorker: opts.requireLiveWorker, testPlan: { name: plan.name, version: plan.version } },
     );
     return { ...result, planVersion: plan.version, workflow: plan.workflow };
   }
@@ -1298,6 +1324,7 @@ export class PlaytestService {
         scenarioId: first.scenarioId,
         presetId: first.presetId,
         profileIds: [...new Set(toRerun.map((r) => r.profileId))],
+        buildVersion: firstSnapshot?.buildVersion,
       },
       firstSnapshot
         ? {
@@ -1305,6 +1332,7 @@ export class PlaytestService {
             // manifest/fake derivation instead of resolving mutable Studio.
             frozenModelConfig: frozenConfigFromSnapshot(firstSnapshot.manifest, firstSnapshot.modelConfig),
             frozenAnalysisCacheKey: firstSnapshot.analysisCacheKey ?? null,
+            testPlan: firstSnapshot.testPlan,
           }
         : {},
     );

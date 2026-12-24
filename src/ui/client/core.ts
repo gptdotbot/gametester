@@ -1,5 +1,5 @@
 export const JS_CORE = `  var state = {
-    lang: 'en', theme: 'graphite', density: 'normal', view: 'dashboard',
+    lang: 'en', theme: 'paper', density: 'normal', view: 'dashboard',
     runs: [], loaded: false, projects: [], projectDetails: {}, projectPending: {},
     projectRequest: 0, project: null, analysisRequest: null, analysisData: null, analysisSaved: false, analysisLoaded: false,
     selected: null, detail: null, source: null, lastSeq: -1, timelineEvents: [],
