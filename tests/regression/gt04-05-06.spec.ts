@@ -1,9 +1,10 @@
+import fs from "node:fs";
 import path from "node:path";
 import { PNG } from "pngjs";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ObservationMode } from "../../src/contracts/manifest.js";
 import type { Observation } from "../../src/contracts/observation.js";
-import { ScreenshotManager } from "../../src/evidence/screenshots.js";
+import { ScreenshotManager, encodeThumbnail } from "../../src/evidence/screenshots.js";
 import { ExplorePolicy } from "../../src/policies/explore-policy.js";
 import { emptyMemory, type PolicyContext } from "../../src/policies/policy.js";
 import { OpenAICompatProvider } from "../../src/policies/providers/openai-compat.js";
@@ -161,7 +162,7 @@ describe("GT-04 screenshot canonical path", () => {
     const mgr = new ScreenshotManager(dir, 10_000_000);
     const png = makePng(80, 80, (x) => (x < 40 ? [10, 10, 10] : [240, 240, 240]));
     const first = mgr.savePng(png, { observationId: "obs_000001", seq: 1 });
-    expect(first.canonicalRelPath).toBe("artifacts/obs_000001_thumb.jpg");
+    expect(first.canonicalRelPath).toBe("artifacts/obs_000001_thumb.webp");
     const dup = mgr.savePng(png, { observationId: "obs_000002", seq: 2 });
     expect(dup.duplicate).toBe(true);
     expect(dup.thumb).toBeNull();
@@ -169,7 +170,7 @@ describe("GT-04 screenshot canonical path", () => {
 
     const dropDir = tempDir("gqa-gt04-drop-");
     dirs.push(dropDir);
-    const dropMgr = new ScreenshotManager(dropDir, 1024);
+    const dropMgr = new ScreenshotManager(dropDir, 16);
     const bigPng = makePng(400, 400, (x, y) => [(x * 3) % 256, (y * 5) % 256, 90]);
     const dropped = dropMgr.savePng(bigPng, { observationId: "obs_000001", seq: 1 });
     expect(dropped.dropped).toBe(true);
@@ -222,6 +223,44 @@ describe("GT-05 observation modes and findings", () => {
     );
     expect(provider.inputs[0]!.screenshotDataUrl).toBe("data:image/jpeg;base64,AAAA");
     expect(decision.findings?.some((f) => f.class === "environment_limited") ?? false).toBe(false);
+  });
+
+  it("transcodes a stored WebP fallback to actual JPEG instead of mislabeling it", async () => {
+    const dir = tempDir("gqa-webp-model-fallback-");
+    dirs.push(dir);
+    const manager = new ScreenshotManager(dir, 100_000);
+    const saved = manager.savePng(makePng(80, 80, (x, y) => [x, y, 90]), {
+      observationId: "obs_000001", seq: 1,
+    });
+    expect(saved.thumb?.relPath).toMatch(/_thumb\.webp$/);
+    const provider = new CapturingProvider({ wantsImage: true });
+    const policy = new ExplorePolicy({ provider, observationMode: "visual-only" });
+    const obs = observation({ screenshotRelPath: saved.thumb!.relPath });
+    const ctx = context({ runDir: dir, observation: obs });
+    await policy.decide(ctx);
+    const jpeg = provider.inputs[0]!.screenshotDataUrl!;
+    expect(jpeg).toMatch(/^data:image\/jpeg;base64,/);
+    expect(Buffer.from(jpeg.split(",")[1]!, "base64").subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+    expect(fs.readFileSync(path.join(dir, saved.thumb!.relPath)).toString("ascii", 8, 12)).toBe("WEBP");
+
+    // A corrupt archive is not sent as fake JPEG.
+    fs.writeFileSync(path.join(dir, saved.thumb!.relPath), "invalid");
+    await policy.decide(ctx);
+    expect(provider.inputs[1]!.screenshotDataUrl).toBeNull();
+
+    // Older JPEG evidence and full-resolution PNG stay byte-identical.
+    const full = makePng(80, 80, (x, y) => [x, y, 90]);
+    const legacy = encodeThumbnail(PNG.sync.read(full)).buffer;
+    const jpegPath = "artifacts/legacy_thumb.jpg";
+    const pngPath = "artifacts/legacy_full.png";
+    fs.writeFileSync(path.join(dir, jpegPath), legacy);
+    fs.writeFileSync(path.join(dir, pngPath), full);
+    const legacyProvider = new CapturingProvider({ wantsImage: true });
+    const legacyPolicy = new ExplorePolicy({ provider: legacyProvider, observationMode: "visual-only" });
+    await legacyPolicy.decide(context({ runDir: dir, observation: observation({ screenshotRelPath: jpegPath }) }));
+    await legacyPolicy.decide(context({ runDir: dir, observation: observation({ screenshotRelPath: jpegPath, fullPngRelPath: pngPath }) }));
+    expect(legacyProvider.inputs[0]!.screenshotDataUrl).toBe("data:image/jpeg;base64," + legacy.toString("base64"));
+    expect(legacyProvider.inputs[1]!.screenshotDataUrl).toBe("data:image/png;base64," + full.toString("base64"));
   });
 
   it("emits an environment_limited finding when visual input is unavailable", async () => {
