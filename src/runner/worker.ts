@@ -190,7 +190,7 @@ export function startWorker(options: WorkerOptions = {}): WorkerHandle {
                 learning??=new LearningStore(service.dataDir);
                 learning.queue(engine.scope,{runId:orphan.runId,branchId:orphan.runId,state:orphan.state as "completed"|"blocked"|"failed"|"cancelled"|"interrupted",
                   goalVerification:orphan.goalVerification??null,inputRevision:engine.knowledge.revision,
-                  sourceMode:snapshot.scenario.observationMode==="visual-only"?"visual-only":"source-assisted"});
+                  sourceMode:snapshot.scenario.observationMode==="visual-only"&&!engine.allowSourceMap?"visual-only":"source-assisted"});
               }
               store.markLearningQueued(orphan.runId);
             }

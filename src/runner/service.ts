@@ -1,5 +1,6 @@
 import { readMapAdvisory } from "../intelligence/latest.js";
 import { readCheckpoint } from "../intelligence/checkpoint.js";
+import type { GameMap } from "../intelligence/map/index.js";
 import { readGameMap, saveGameMap } from "../intelligence/registry.js";
 import { IntelligenceOptionsSchema, type IntelligenceOptions, type FrozenIntelligence } from "../intelligence/runtime.js";
 import { LearningStore, inspectVisionCandidates } from "../intelligence/learning/index.js";
@@ -145,6 +146,12 @@ function stableStringify(value: unknown): string {
     .sort()
     .map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`)
     .join(",")}}`;
+}
+
+function mapIsObservedOnly(map:GameMap):boolean {
+  return map.levels.every((level)=>level.provenance?.kind==="observed" && level.gates.every((gate)=>gate.provenance?.kind==="observed"))
+    && map.rules.every((rule)=>rule.provenance?.kind==="observed")
+    && map.visualLexicon.every((entry)=>entry.provenance?.kind==="observed");
 }
 
 export function defaultDataDir(): string {
@@ -457,7 +464,7 @@ export class PlaytestService {
       digest = computeBuildManifest(path.resolve(baseDir, selected?.dir ?? target.dir)).digest;
       if (selected && digest !== selected.digest) throw new ConflictError("Selected build content has changed");
     } else if (buildVersion !== undefined) throw new InvalidInputError("URL targets have no versioned static build");
-    return { target, digest };
+    return { target, digest, scenario };
   }
 
   importGameMap(projectId: string, scenarioId: string, value: unknown, buildVersion?: number) {
@@ -467,7 +474,7 @@ export class PlaytestService {
   }
 
   getGameMap(projectId: string, scenarioId: string, buildVersion?: number) {
-    const { target,digest } = this.mapTarget(projectId, scenarioId, buildVersion);
+    const { target,digest,scenario } = this.mapTarget(projectId, scenarioId, buildVersion);
     const version = readGameMap(this.dataDir,projectId,target.id,digest);
     if (!version) return null;
     const learning = new LearningStore(this.dataDir);
@@ -475,7 +482,8 @@ export class PlaytestService {
       const scope = { projectId,buildDigest:digest??"unversioned-url",mapVersion:version.mapVersion };
       const snapshot = learning.getSnapshot(scope);
       return { projectId,targetId:target.id,buildDigest:digest,mapVersion:version.mapVersion, gameId:version.map.gameId, levels:version.map.levels.length,
-        revision:snapshot.revision, lessonCount:snapshot.lessons.length };
+        revision:snapshot.revision, lessonCount:snapshot.lessons.length,
+        requiresSourceMapOptIn:scenario.observationMode==="visual-only"&&!mapIsObservedOnly(version.map) };
     } finally { learning.close(); }
   }
 
@@ -699,18 +707,19 @@ export class PlaytestService {
     if (settings && input.resumeFromRunId) throw new InvalidInputError("Use a map-free legacy resume or the Learning Engine checkpoint, not both");
     if (settings && scenario.mode !== "explore") throw new InvalidInputError("A game map is only used in exploratory runs");
     const source = settings ? readGameMap(this.dataDir, manifest.projectId, target.id, buildDigest) : null;
-    const visualMap = source && source.map.levels.every((l)=>l.provenance?.kind==="observed" && l.gates.every((g)=>g.provenance?.kind==="observed"))
-      && source.map.rules.every((r)=>r.provenance?.kind==="observed");
+    const visualMap = source && mapIsObservedOnly(source.map);
     // Existing visual-only QA remains black-box. Source-confirmed/user secret
-    // layouts may be used only in explicitly assisted scenarios.
-    const usableSource = source && (scenario.observationMode !== "visual-only" || visualMap) ? source : null;
+    // layouts need scenario permission or an explicit map-only opt-in. Do
+    // not switch the scenario observationMode; that would also reveal probes
+    // and cached source analysis outside the scope of the checkbox.
+    const usableSource = source && (scenario.observationMode !== "visual-only" || visualMap || settings?.allowSourceMap) ? source : null;
     let intelligence: FrozenIntelligence | undefined;
     if (settings && usableSource) {
       const scope = { projectId:manifest.projectId, buildDigest:buildDigest??"unversioned-url",mapVersion:usableSource.mapVersion };
       const learning = new LearningStore(this.dataDir);
       try {
         intelligence = {...usableSource, scope, knowledge:learning.getSnapshot(scope), mode:settings.mode,
-          learn:settings.learn && buildDigest !== null, levelGoal:settings.levelGoal,strategy:"safe",branches:settings.branches};
+          learn:settings.learn && buildDigest !== null, levelGoal:settings.levelGoal,allowSourceMap:settings.allowSourceMap,strategy:"safe",branches:settings.branches};
       } finally { learning.close(); }
     }
     if (settings?.levelGoal) {
@@ -837,7 +846,7 @@ export class PlaytestService {
         extraInstruction,
         analysisCacheKey,
         ...(branchEngine ? {intelligence:{mode:branchEngine.mode, revision:branchEngine.knowledge.revision,
-          mapVersion:branchEngine.mapVersion,strategy:branchEngine.strategy,learn:branchEngine.learn,levelGoal:branchEngine.levelGoal===true,
+          mapVersion:branchEngine.mapVersion,strategy:branchEngine.strategy,learn:branchEngine.learn,levelGoal:branchEngine.levelGoal===true,allowSourceMap:branchEngine.allowSourceMap===true,
           checkpoint:branchEngine.checkpoint?.digest??null}} : {}),
       };
       return { profileId: profile.id, snapshot, payload };
