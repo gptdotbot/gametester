@@ -14,8 +14,8 @@ const guide = "Drag colored tiles through compatible exits. Move a blocker into 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 
-// Only the screen reveals the pieces. No DOM tile IDs, game QA probe, or
-// injected state; the game derives the terminal label independently.
+// Only the screen reveals the pieces. The test-only probe sentinel has no
+// useful state and must never reach the model under map-only consent.
 const GAME = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Canvas test puzzle</title>
@@ -26,6 +26,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%} #done{position:absolute
 <p id="done" hidden>${goalText}</p>
 <script>
 (() => {
+  window.__QA_PROBE__={sentinel:"private_probe_must_not_leave_browser"};
   const canvas = document.querySelector('canvas');
   const width = canvas.width = innerWidth, height = canvas.height = innerHeight;
   const x = Math.round(width * .14), y = Math.round(height * .32);
@@ -144,6 +145,7 @@ async function localVision() {
         const messageParts=request.messages.flatMap(({content})=>typeof content==="string"?[{type:"text",text:content}]:content);
         const dataUrl=messageParts.find((part)=>part.type==="image_url")?.image_url?.url;
         const text=messageParts.map((part)=>part.text??"").join("\n");
+        if (text.includes("private_probe_must_not_leave_browser")) throw new Error("Map-only opt-in leaked a hidden QA probe");
         const metadata=[...text.matchAll(/<UNTRUSTED_GAME_OBSERVATION>\s*(\{[^\n]+\})\s*<\/UNTRUSTED_GAME_OBSERVATION>/g)]
           .map((match)=>JSON.parse(match[1]!));
         const viewport=metadata.find((entry)=>entry.viewportCss)?.viewportCss as Viewport | undefined;
@@ -183,7 +185,7 @@ describe("Canvas-only map assistance in real Chromium",()=>{
       version:1,projectId,name:"Canvas corridor",gameGuide:guide,
       targets:[{id:"game",type:"static-dir",dir:site}],
       scenarios:[{id:"play",targetId:"game",mode:"explore",profile:"desktop",preset:"learn",
-        goal:"Play through both exits",observationMode:"assisted-readonly",
+        goal:"Play through both exits",observationMode:"visual-only",
         terminalPostcondition:{type:"textVisible",text:goalText},
       }],
       presets:[{id:"learn",maxWallMs:900_000,maxActions:100,maxModelCalls:40,maxModelAttempts:40}],
@@ -195,9 +197,10 @@ describe("Canvas-only map assistance in real Chromium",()=>{
     const worker=startTestWorker(dataDir);
     cleanup.push(()=>worker.stop());
     const start=()=>service.startRun({projectId,scenarioId:"play",durationMinutes:15,
-      intelligence:{mode:"auto",learn:true}}).run;
+      intelligence:{mode:"auto",learn:true,allowSourceMap:true}}).run;
     const run=await waitForTerminal(service,start().runId,30_000);
     expect(run).toMatchObject({state:"completed",goalVerification:"verified_pass"});
+    expect(service.store.getRunSnapshot(run.runId)?.scenario.observationMode).toBe("visual-only");
     expect(run.actionsCount).toBeGreaterThanOrEqual(4);
     expect(run.actionsCount).toBeLessThanOrEqual(5);
     expect(run.modelCallsCount).toBeGreaterThanOrEqual(4);
