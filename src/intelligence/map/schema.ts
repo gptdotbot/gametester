@@ -194,7 +194,7 @@ export const GameMapSchema = z.object({
   rulesetVersion: IdentifierSchema,
   controls: z.object({
     move: z.literal("drag"),
-    merge: z.enum(["adjacent_control", "adjacent_edge_midpoint"]).optional(),
+    merge: z.enum(["adjacent_control", "adjacent_edge_midpoint", "adjacent_edges_centroid"]).optional(),
     gateInspect: z.literal("tap").optional(),
   }).strict(),
   visualLexicon: z.array(z.object({

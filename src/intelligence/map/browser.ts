@@ -67,7 +67,7 @@ function toAction(spec: unknown): ActionSpec | null {
 
 function mergeTap(
   level: LevelMap, map: GameMap, calibration: Calibration,
-  action: Extract<SemanticAction, { kind: "merge" }>, contact: [Cell, Cell],
+  action: Extract<SemanticAction, { kind: "merge" }>, contacts: Array<[Cell, Cell]>,
 ): ActionSpec | null {
   const supplied = calibration.mergeControls?.find(({ pieceId, otherPieceId }) => (
     (pieceId === action.pieceId && otherPieceId === action.otherPieceId) ||
@@ -79,10 +79,18 @@ function mergeTap(
     return toAction({ kind: "tap", at: supplied.at });
   }
   // Some games expose an icon at the touching edge; others don't. Do not guess.
-  if (map.controls.merge !== "adjacent_edge_midpoint") return null;
-  const a = cellCenter(level, calibration, contact[0]);
-  const b = cellCenter(level, calibration, contact[1]);
-  return a && b ? toAction({ kind: "tap", at: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } }) : null;
+  const mode = map.controls.merge;
+  if ((mode !== "adjacent_edge_midpoint" && mode !== "adjacent_edges_centroid") || !contacts.length) return null;
+  const seams = mode === "adjacent_edge_midpoint" ? contacts.slice(0, 1) : contacts;
+  let x = 0, y = 0;
+  for (const [first, second] of seams) {
+    const a = cellCenter(level, calibration, first);
+    const b = cellCenter(level, calibration, second);
+    if (!a || !b) return null;
+    x += (a.x + b.x) / 2;
+    y += (a.y + b.y) / 2;
+  }
+  return toAction({ kind: "tap", at: { x: x / seams.length, y: y / seams.length } });
 }
 
 /** A stale/missing calibration or unknown rule may not produce a browser action. */
@@ -96,13 +104,13 @@ export function toBrowserAction(
   const level = map.levels.find(({ id }) => id === state.levelId);
   const resolved = resolveSemanticActionGeometry(map, state, action);
   if (!level || !resolved) return null;
-  const { effect, piece, mergeContact } = resolved;
+  const { effect, piece, mergeContacts } = resolved;
   const cells = sortedByCenter(piece.cells);
   if (action.kind === "unlock") {
     const at = cellCenter(level, checked.data, cells[0]!);
     return at ? toAction({ kind: "tap", at }) : null;
   }
-  if (action.kind === "merge") return mergeContact ? mergeTap(level, map, checked.data, action, mergeContact) : null;
+  if (action.kind === "merge") return mergeContacts ? mergeTap(level, map, checked.data, action, mergeContacts) : null;
   const direction = action.kind === "slide" ? action.direction : resolved.gate?.outward;
   const distance = effect.distanceCells;
   if (!direction || distance === undefined) return null;

@@ -154,16 +154,24 @@ function connectedContact(geometry: Geometry, first: Cell, second: Cell): boolea
   );
 }
 
-function mergePair(geometry: Geometry, a: BoardPiece, b: BoardPiece): [Cell, Cell] | null {
-  if (!geometry.merge || a.id === b.id || a.color !== b.color || a.lock.status !== "none" || b.lock.status !== "none") return null;
+function mergePairs(geometry: Geometry, a: BoardPiece, b: BoardPiece, firstOnly = false): Array<[Cell, Cell]> {
+  if (!geometry.merge || a.id === b.id || a.color !== b.color || a.lock.status !== "none" || b.lock.status !== "none") return [];
   const targets = new Set(b.cells.map(cellKey));
+  const contacts: Array<[Cell, Cell]> = [];
   for (const first of a.cells) {
     for (const [dr, dc] of Object.values(DIRECTION_DELTAS)) {
       const second: Cell = [first[0] + dr, first[1] + dc];
-      if (targets.has(cellKey(second)) && connectedContact(geometry, first, second)) return [first, second];
+      if (targets.has(cellKey(second)) && connectedContact(geometry, first, second)) {
+        contacts.push([first, second]);
+        if (firstOnly) return contacts;
+      }
     }
   }
-  return null;
+  return contacts;
+}
+
+function mergePair(geometry: Geometry, a: BoardPiece, b: BoardPiece): [Cell, Cell] | null {
+  return mergePairs(geometry, a, b, true)[0] ?? null;
 }
 
 function canUnlock(geometry: Geometry, state: BoardState, piece: BoardPiece): boolean {
@@ -285,6 +293,7 @@ export interface SemanticActionGeometry {
   effect: SemanticEffect;
   gate?: Gate;
   mergeContact?: [Cell, Cell];
+  mergeContacts?: Array<[Cell, Cell]>;
 }
 
 /** Revalidate the one action against the current observation, for browser projection. */
@@ -302,9 +311,9 @@ export function resolveSemanticActionGeometry(
     return { piece, effect, gate: geometry.level.gates.find((g) => g.id === action.gateId) };
   }
   if (action.kind === "merge") {
-    const contact = mergePair(geometry, piece, position.pieces.get(action.otherPieceId)!);
-    if (!contact) return null;
-    return { piece, effect, mergeContact: contact };
+    const contacts = mergePairs(geometry, piece, position.pieces.get(action.otherPieceId)!);
+    if (!contacts.length) return null;
+    return { piece, effect, mergeContact: contacts[0], mergeContacts: contacts };
   }
   return { piece, effect };
 }
