@@ -174,6 +174,8 @@ export const UI_HTML = `<!doctype html>
 <label><span data-i18n="le.branches">Isolated branches</span><select id="learning-branches"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></label>
 </div>
 <label><span data-i18n="le.checkpoint">Verified checkpoint run ID (optional)</span><input id="learning-checkpoint" maxlength="22" autocomplete="off"></label>
+<label class="inline"><input id="learning-source-map" type="checkbox"><span data-i18n="le.sourceMap">Use the supplied source-assisted map for this run</span></label>
+<small class="hint" data-i18n="le.sourceMapHint">Allows guidance from the imported map. Does not read game source or reveal hidden probes.</small>
 <label class="inline"><input id="learning-level-race" type="checkbox"><span data-i18n="le.levelRace">Finish the current mapped level</span></label>
 <label class="inline"><input id="learning-record" type="checkbox" checked><span data-i18n="le.record">Learn from completed sessions</span></label>
 <div class="pair">

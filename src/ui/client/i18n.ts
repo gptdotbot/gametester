@@ -5,6 +5,9 @@ export const JS_I18N = `(function () {
   var DENSITIES = ['normal', 'compact'];
   var I18N = {
     en: {
+      "le.sourceMap": "Use the supplied source-assisted map for this run",
+      "le.sourceMapHint": "The model may receive advice from this imported map. GameTester does not scan game source or expose hidden probes here.",
+      "le.sourceMapRequired": "The selected map requires source-assisted map opt-in. Otherwise this run uses ordinary visual exploration.",
       "le.levelRace": "Finish the current mapped level (verified race)",
       "le.branchLabel": "{strategy} · knowledge v{revision}",
       "le.strategy.safe": "Safe",
@@ -377,6 +380,9 @@ export const JS_I18N = `(function () {
       'err.code.internal_error': 'Server error.'
     },
     tr: {
+      "le.sourceMap": "Bu koşuda içe aktarılan kaynak destekli haritayı kullan",
+      "le.sourceMapHint": "Modele içe aktarılan haritadan öneri gidebilir. Oyun kaynakları taranmaz ve gizli oyun verisi açılmaz.",
+      "le.sourceMapRequired": "Bu harita için kaynak destekli harita seçeneğini aç. Kapalı kalırsa koşu normal görsel keşif yapar.",
       "le.levelRace": "Mevcut haritalı bölümü bitir (doğrulamalı yarış)",
       "le.branchLabel": "{strategy} · bilgi v{revision}",
       "le.strategy.safe": "Temkinli",
