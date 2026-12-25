@@ -41,8 +41,8 @@ function sameAttempt(a: ActionExperience, b: ActionExperience): boolean {
     a.mode === b.mode && a.before.levelId === b.before.levelId;
 }
 
-function observedSlide(record: ActionExperience): Piece | undefined {
-  if (!confirmsChange(record) || record.action.kind !== "slide") return undefined;
+function explainedSlide(record: ActionExperience & {after:ExperienceBoard}): Piece | undefined {
+  if (record.action.kind !== "slide") return undefined;
   const { action, before, after } = record;
   const part = pieceAt(before, action.pieceId);
   const moved = pieceAt(after, action.pieceId);
@@ -132,7 +132,7 @@ export function extractLessons(records: readonly ActionExperience[]): KnowledgeL
       }
       continue;
     }
-    const blocker = observedSlide(record);
+    const blocker = confirmsChange(record) ? explainedSlide(record) : undefined;
     if (!blocker) continue;
     const priorExits = new Set(record.before.legalExits.map(exitKey));
     for (const target of record.after.legalExits) {
@@ -163,6 +163,28 @@ export function extractLessons(records: readonly ActionExperience[]): KnowledgeL
     }
   }
   return mergeLessons([], lessons);
+}
+
+/** Inspection-only hypotheses from two distinct current-frame readings.
+ * These do not enter KnowledgeStore ranking or manufacture observed proof.
+ */
+export function inspectVisionCandidates(records: readonly ActionExperience[]): KnowledgeLesson[] {
+  const candidates: KnowledgeLesson[]=[];
+  for (const record of records) {
+    if (record.provenance!=="hypothesis" || !record.dispatched || !record.after ||
+        record.before.observationId===record.after.observationId || record.before.levelId!==record.after.levelId) continue;
+    const pair={...record,after:record.after};
+    const blocker=explainedSlide(pair);
+    if (!blocker) continue;
+    const beforeExits=new Set(pair.before.legalExits.map(exitKey));
+    for (const exit of pair.after.legalExits) {
+      const piece=pieceAt(pair.before,exit.pieceId);
+      if (!piece || exit.pieceId===blocker.id || beforeExits.has(exitKey(exit))) continue;
+      candidates.push(proposal(record.mode,{kind:"clear_blocker",blockerColor:blocker.color,targetColor:piece.color,gateColor:exit.gateColor},
+        [evidence(pair,"candidate")]));
+    }
+  }
+  return mergeLessons([],candidates);
 }
 
 export interface LessonQuery {
