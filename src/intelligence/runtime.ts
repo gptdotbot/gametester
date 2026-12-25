@@ -10,6 +10,7 @@ import type { VersionedGameMap } from "./registry.js";
 export const IntelligenceOptionsSchema = z.object({
   mode: z.enum(["assist", "auto"]).default("assist"),
   learn: z.boolean().default(true),
+  levelGoal:z.boolean().default(false),
   branches: z.number().int().min(1).max(3).default(1),
   checkpointRunId: z.string().regex(/^run_[a-f0-9]+$/).optional(),
 }).strict();
@@ -20,6 +21,7 @@ export interface FrozenIntelligence extends VersionedGameMap {
   knowledge: KnowledgeSnapshot;
   mode: "assist" | "auto";
   learn: boolean;
+  levelGoal?:boolean;
   strategy: "safe" | "creative" | "learned";
   branches: number;
   checkpoint?: import("./checkpoint.js").EngineCheckpoint;
