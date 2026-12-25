@@ -145,8 +145,8 @@ mappingScope(mapCmd.command("activate <revision>").description("Select a knowled
     opts.buildVersion===undefined?undefined:Number(opts.buildVersion))));
 mapCmd.command("query <runId> <observationId>").description("Read only the candidates on the current observation")
   .action((runId,observationId)=>mappingService((s)=>s.queryRunMap(runId,observationId)));
-mapCmd.command("learning <runId>").description("Show the durable post-run learning result")
-  .action((runId)=>mappingService((s)=>s.getLearningReport(runId)));
+mapCmd.command("learning <runId>").description("Show the durable post-run learning result").option("--evidence","Include private structured state evidence and unverified hypotheses")
+  .action((runId,opts)=>mappingService((s)=>s.getLearningReport(runId,Boolean(opts.evidence))));
 mapCmd.command("branches <batchId>").description("Show isolated branches and verified winner")
   .action((batchId)=>mappingService((s)=>s.getIntelligenceBatch(batchId)));
 mapCmd.command("cancel <batchId>").description("Cancel branches of this Learning Engine batch")
@@ -164,15 +164,16 @@ program
   .option("--intelligence <mode>", "Opt-in game map lookup: assist or auto")
   .option("--branches <count>", "Independent same-profile learning branches (1–3)")
   .option("--checkpoint <runId>", "Continue a verified compatible local checkpoint")
+  .option("--level-race","Stop at a verified mapped level completion")
   .option("--no-learn", "Do not enqueue post-session learning")
   .option("--wait", "Wait for the run to reach a terminal state")
   .option("--wait-timeout-ms <ms>", "Wait timeout", "180000")
   .action(async (opts) => {
     const service = new PlaytestService({ dataDir: dataDir() });
     try {
-      const intelligence=opts.intelligence || opts.branches || opts.checkpoint || opts.learn===false
+      const intelligence=opts.intelligence || opts.branches || opts.checkpoint || opts.levelRace || opts.learn===false
         ? IntelligenceOptionsSchema.parse({mode:opts.intelligence,branches:opts.branches===undefined?undefined:Number(opts.branches),
-          checkpointRunId:opts.checkpoint,learn:opts.learn}) : undefined;
+          checkpointRunId:opts.checkpoint,learn:opts.learn,levelGoal:Boolean(opts.levelRace)}) : undefined;
       const result = service.startRunBatch({
         projectId: opts.project,
         manifestPath: opts.manifest,
