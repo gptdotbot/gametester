@@ -165,15 +165,16 @@ program
   .option("--branches <count>", "Independent same-profile learning branches (1–3)")
   .option("--checkpoint <runId>", "Continue a verified compatible local checkpoint")
   .option("--level-race","Stop at a verified mapped level completion")
+  .option("--source-map","Opt in to the supplied source-derived map for this run only")
   .option("--no-learn", "Do not enqueue post-session learning")
   .option("--wait", "Wait for the run to reach a terminal state")
   .option("--wait-timeout-ms <ms>", "Wait timeout", "180000")
   .action(async (opts) => {
     const service = new PlaytestService({ dataDir: dataDir() });
     try {
-      const intelligence=opts.intelligence || opts.branches || opts.checkpoint || opts.levelRace || opts.learn===false
+      const intelligence=opts.intelligence || opts.branches || opts.checkpoint || opts.levelRace || opts.sourceMap || opts.learn===false
         ? IntelligenceOptionsSchema.parse({mode:opts.intelligence,branches:opts.branches===undefined?undefined:Number(opts.branches),
-          checkpointRunId:opts.checkpoint,learn:opts.learn,levelGoal:Boolean(opts.levelRace)}) : undefined;
+          checkpointRunId:opts.checkpoint,learn:opts.learn,levelGoal:Boolean(opts.levelRace),allowSourceMap:Boolean(opts.sourceMap)}) : undefined;
       const result = service.startRunBatch({
         projectId: opts.project,
         manifestPath: opts.manifest,
