@@ -11,6 +11,7 @@ export const IntelligenceOptionsSchema = z.object({
   mode: z.enum(["assist", "auto"]).default("assist"),
   learn: z.boolean().default(true),
   levelGoal:z.boolean().default(false),
+  allowSourceMap:z.boolean().default(false),
   branches: z.number().int().min(1).max(3).default(1),
   checkpointRunId: z.string().regex(/^run_[a-f0-9]+$/).optional(),
 }).strict();
@@ -22,6 +23,8 @@ export interface FrozenIntelligence extends VersionedGameMap {
   mode: "assist" | "auto";
   learn: boolean;
   levelGoal?:boolean;
+  /** Per-run consent for source-derived map data only, not general probes or source analysis. */
+  allowSourceMap?:boolean;
   strategy: "safe" | "creative" | "learned";
   branches: number;
   checkpoint?: import("./checkpoint.js").EngineCheckpoint;
@@ -174,7 +177,7 @@ export class IntelligenceSession {
   private lastPhase: RenderedBoard["phase"] | null = null;
 
   constructor(readonly config: FrozenIntelligence, readonly observationMode: Scenario["observationMode"]) {}
-  get mode() { return this.observationMode === "visual-only" ? "visual-only" : "source-assisted"; }
+  get mode() { return this.observationMode === "visual-only" && !this.config.allowSourceMap ? "visual-only" : "source-assisted"; }
   get currentBoard() { return this.board; }
   invalidate() { this.queue=[];this.candidates=[];this.board=null; }
 
@@ -220,7 +223,7 @@ export class IntelligenceSession {
       this.counters.visualFallbacks++;
       // A visual-only VLM must not be gifted a hidden level map. An explicit
       // source-assisted canvas run can use the schema for current-frame reading.
-      return this.observationMode === "visual-only" || this.config.mode!=="auto" ? base : { ...base, vision: {
+      return this.mode === "visual-only" || this.config.mode!=="auto" ? base : { ...base, vision: {
         levels: map.levels.map(({ id, topology: { rows,cols } })=>({id,rows,cols})), controls: map.controls,
       } };
     }
